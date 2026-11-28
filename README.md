@@ -23,6 +23,17 @@ Install and sign in to Codex for GPT TUI or Grok Build for GROK TUI. External
 provider plugins are cataloged in `config/dependencies.json` and installed
 through their respective provider clients.
 
+## Patch notes · 2026-11-28 · DAGoblin queued payments and SDK history
+
+- Desktop can review a queued signed payment when an inactive Light relay
+  inbox for another sender shares the producer. Active work and signing
+  reservations still take priority.
+- In GG-CLI, open **Betalningar / kvitton** and press `g` to review the exact
+  signed payment at the front of the queue. Submission still requires
+  confirmation, and receipts refer to the original transaction ID.
+- The inclusion analyzer uses signed SDK header windows to distinguish
+  certified heights with no payments from gaps in the observed history.
+
 ## Patch notes · 2026-11-28 · DAGoblin payment queue and work windows
 
 - A validator can recheck an unavailable epoch predecessor at the same
