@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import codecs
+from collections import OrderedDict
 
 from PySide6.QtCore import (
     QObject,
@@ -16,7 +17,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QColor,
     QFont,
-    QFontMetrics,
+    QFontMetricsF,
     QGuiApplication,
     QKeyEvent,
     QPainter,
@@ -37,14 +38,21 @@ from backend.mini_vt import (
     UNDERLINE,
     rgb_of,
 )
-_COLOR_CACHE: dict[tuple[int, int, int], QColor] = {}
+from backend.chat_restore import normalized_display_text
+from backend.chat_clipboard import read_paste
+MAX_COLOR_CACHE_ENTRIES = 1024
+_COLOR_CACHE: OrderedDict[tuple[int, int, int], QColor] = OrderedDict()
 
 
 def _color(rgb: tuple[int, int, int]) -> QColor:
     cached = _COLOR_CACHE.get(rgb)
     if cached is None:
         cached = QColor(rgb[0], rgb[1], rgb[2])
+        if len(_COLOR_CACHE) >= MAX_COLOR_CACHE_ENTRIES:
+            _COLOR_CACHE.popitem(last=False)
         _COLOR_CACHE[rgb] = cached
+    else:
+        _COLOR_CACHE.move_to_end(rgb)
     return cached
 
 
@@ -62,57 +70,86 @@ class _VtHost(QObject):
         self._pulse: QTimer | None = None
         self._dirty = False
         self._history_sent_version = -1
+        self._bytes_processed = 0
+        self._generation = 0
+        self._snapshot_serial = 0
+        self._snapshot_in_flight: tuple[int, int] | None = None
+        self._closed = False
 
     @Slot()
     def start(self) -> None:
+        if self._closed or self._pulse is not None:
+            return
         pulse = QTimer(self)
         pulse.setInterval(_VT_SNAP_MS)
+        pulse.setSingleShot(True)
         pulse.timeout.connect(self._emit_snapshot)
         self._pulse = pulse
+        self._schedule_snapshot()
+
+    def _schedule_snapshot(self) -> None:
+        # The GUI owns at most one full snapshot. Keep parsing into the VT
+        # while it is busy, then publish the latest state after its receipt.
+        pulse = self._pulse
+        if (not self._closed and self._dirty
+                and self._snapshot_in_flight is None
+                and pulse is not None and not pulse.isActive()):
+            pulse.start()
 
     @Slot(object)
     def feed(self, raw: object) -> None:
+        if self._closed:
+            return
         blob = raw if isinstance(raw, (bytes, bytearray)) else b""
         if blob:
             text = self._decoder.decode(bytes(blob))
             if text:
                 self._vt.feed(text)
+            self._bytes_processed += len(blob)
             if self._vt.out:
                 reply = "".join(self._vt.out)
                 self._vt.out.clear()
                 if reply:
                     self.repliesReady.emit(reply)
         self._dirty = True
-        pulse = self._pulse
-        if pulse is not None and not pulse.isActive():
-            pulse.start()
+        self._schedule_snapshot()
 
     @Slot(int, int)
     def resize(self, rows: int, cols: int) -> None:
+        if self._closed:
+            return
         self._vt.resize(int(rows), int(cols))
         self._dirty = True
-        pulse = self._pulse
-        if pulse is not None and not pulse.isActive():
-            pulse.start()
+        self._schedule_snapshot()
 
-    @Slot()
-    def reset(self) -> None:
+    @Slot(int)
+    def reset(self, generation: int) -> None:
         """Clear the renderer before it is attached to another PTY."""
+        if self._closed:
+            return
+        self._generation = generation
         self._vt.reset()
         self._vt.out.clear()
         self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self._history_sent_version = -1
         self._dirty = True
-        pulse = self._pulse
-        if pulse is not None and not pulse.isActive():
-            pulse.start()
+        # An older delivery still occupies the GUI queue until acknowledged.
+        # Do not create a second full snapshot when a session resets.
+        self._schedule_snapshot()
+
+    @Slot(int, int)
+    def acknowledge(self, generation: int, serial: int) -> None:
+        if self._closed or self._snapshot_in_flight != (generation, serial):
+            return
+        self._snapshot_in_flight = None
+        self._schedule_snapshot()
 
     @Slot()
     def _emit_snapshot(self) -> None:
-        if not self._dirty:
-            pulse = self._pulse
-            if pulse is not None:
-                pulse.stop()
+        pulse = self._pulse
+        if pulse is not None:
+            pulse.stop()
+        if self._closed or not self._dirty or self._snapshot_in_flight is not None:
             return
         self._dirty = False
         vt = self._vt
@@ -120,9 +157,14 @@ class _VtHost(QObject):
         if vt.history_version != self._history_sent_version:
             history = [row[:] for row in vt.history]
             self._history_sent_version = vt.history_version
+        self._snapshot_serial += 1
+        self._snapshot_in_flight = (self._generation, self._snapshot_serial)
         self.snapshotReady.emit(
             {
+                "generation": self._generation,
+                "serial": self._snapshot_serial,
                 "buf": [row[:] for row in vt.buf],
+                "bytes_processed": self._bytes_processed,
                 "history": history,
                 "history_version": vt.history_version,
                 "r": vt.r,
@@ -140,6 +182,9 @@ class _VtHost(QObject):
 
     @Slot()
     def shutdown(self) -> None:
+        self._closed = True
+        self._dirty = False
+        self._snapshot_in_flight = None
         pulse = self._pulse
         self._pulse = None
         if pulse is not None:
@@ -154,6 +199,7 @@ class TerminalGrid(QQuickPaintedItem):
     # Keeping them on separate signals prevents device/status replies (for
     # example cursor reports) from being mistaken for typed text.
     dataProduced = Signal(str)
+    pasteError = Signal(str)
     terminalReplyProduced = Signal(str)
     resized = Signal(int, int)
     # offset, maximum offset, visible page height.  The QML host uses this
@@ -162,10 +208,16 @@ class TerminalGrid(QQuickPaintedItem):
     ready = Signal()
     _bytesIn = Signal(object)
     _resizeTo = Signal(int, int)
-    _reset = Signal()
+    _reset = Signal(int)
+    _snapshotApplied = Signal(int, int)
 
-    def __init__(self, parent: QQuickItem | None = None) -> None:
+    def __init__(self, parent: QQuickItem | None = None, *,
+                 retain_session_size: bool = False,
+                 paste_image_paths: bool = False,
+                 muted_prompt_background: bool = False) -> None:
         super().__init__(parent)
+        self._paste_image_paths = paste_image_paths
+        self._muted_prompt_background = muted_prompt_background
         self._vt = MiniVt(24, 80)
         self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self._font = QFont("monospace")
@@ -179,8 +231,8 @@ class TerminalGrid(QQuickPaintedItem):
         self._font_both = QFont(self._font)
         self._font_both.setBold(True)
         self._font_both.setItalic(True)
-        self._base_cell_w = 8
-        self._base_cell_h = 16
+        self._base_cell_w = 8.0
+        self._base_cell_h = 16.0
         self._cell_w = 8.0
         self._cell_h = 16.0
         self._ascent = 12
@@ -189,6 +241,10 @@ class TerminalGrid(QQuickPaintedItem):
         self._last_rows = 0
         self._ready_emitted = False
         self._snap: dict | None = None
+        self._bytes_submitted = 0
+        self._bytes_applied = 0
+        self._snapshot_generation = 0
+        self._replay_hidden = False
         self._selection_anchor: tuple[int, int] | None = None
         self._selection_cursor: tuple[int, int] | None = None
         self._selecting = False
@@ -197,6 +253,17 @@ class TerminalGrid(QQuickPaintedItem):
         self._context_menu_open = False
         self._context_menu: QMenu | None = None
         self._view_offset = 0
+        # Chat CLIs redraw/replay their transcript on terminal resize. Keep
+        # their character grid for the session and fit its presentation into
+        # the pane, including native maximize/restore and interactive drags.
+        self._retain_session_size = retain_session_size
+        self._window_geometry: tuple[float, float] | None = None
+        self._window_mode_changing = False
+        self._parent_extent: tuple[float, float] | None = None
+        self._window_mode_timer = QTimer(self)
+        self._window_mode_timer.setSingleShot(True)
+        self._window_mode_timer.setInterval(350)
+        self._window_mode_timer.timeout.connect(self._finish_window_mode_change)
         self._last_scroll_metrics: tuple[int, int, int] | None = None
         self.setFillColor(_color(DEFAULT_BG_RGB))
         self.setAntialiasing(False)
@@ -229,6 +296,7 @@ class TerminalGrid(QQuickPaintedItem):
         self._bytesIn.connect(self._host.feed, Qt.ConnectionType.QueuedConnection)
         self._resizeTo.connect(self._host.resize, Qt.ConnectionType.QueuedConnection)
         self._reset.connect(self._host.reset, Qt.ConnectionType.QueuedConnection)
+        self._snapshotApplied.connect(self._host.acknowledge, Qt.ConnectionType.QueuedConnection)
         self._host.snapshotReady.connect(self._apply_snapshot)
         self._host.repliesReady.connect(self.terminalReplyProduced.emit)
         self._thread.started.connect(self._host.start)
@@ -249,6 +317,7 @@ class TerminalGrid(QQuickPaintedItem):
 
     def reset_terminal(self) -> None:
         """Drop all visible state before reusing this grid for a new PTY."""
+        self._snapshot_generation += 1
         self._vt.reset()
         self._vt.out.clear()
         self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
@@ -262,7 +331,7 @@ class TerminalGrid(QQuickPaintedItem):
         self._selection_passthrough_click = False
         self._cursor_on = True
         if self._thread is not None and self._thread.isRunning():
-            self._reset.emit()
+            self._reset.emit(self._snapshot_generation)
         self._emit_scroll_metrics()
         self._touch()
 
@@ -270,6 +339,7 @@ class TerminalGrid(QQuickPaintedItem):
         thread = self._thread
         if thread is None:
             return
+        self._window_mode_timer.stop()
         if self._context_menu is not None:
             self._context_menu.close()
             self._context_menu.deleteLater()
@@ -318,22 +388,68 @@ class TerminalGrid(QQuickPaintedItem):
         parent = self.parentItem()
         if parent is None:
             return
+        right_inset = max(0.0, float(parent.property("terminalRightInset") or 0.0))
+        extent = (max(0.0, float(parent.width()) - right_inset),
+                  max(0.0, float(parent.height())))
+        if (not self._retain_session_size and self._window_geometry is not None
+                and not self._window_mode_changing
+                and extent != self._parent_extent):
+            # Generic terminals can resume normal reflow after a temporary
+            # mode transition. Live chats retain their grid for the session.
+            self._window_geometry = None
+        self._parent_extent = extent
         self.setX(0)
+        if self._window_geometry is not None:
+            if self._window_mode_changing:
+                self._window_mode_timer.start()
+            width, height = self._window_geometry
+            scale = min(1.0, extent[0] / width, extent[1] / height)
+            self.setTransformOrigin(QQuickItem.TransformOrigin.TopLeft)
+            self.setScale(scale)
+            self.setY(max(0.0, extent[1] - height * scale))
+            self.setWidth(width)
+            self.setHeight(height)
+            return
+        self.setScale(1.0)
         self.setY(0)
-        self.setWidth(max(0.0, float(parent.width())))
-        self.setHeight(max(0.0, float(parent.height())))
+        self.setWidth(extent[0])
+        self.setHeight(extent[1])
+
+    def preserve_window_geometry(self) -> None:
+        """Keep the live PTY size while fitting it to the available pane.
+
+        Inline TUIs can replay their entire transcript after SIGWINCH/ConPTY
+        resize. Fit the existing terminal into the new pane instead, keeping
+        its input, scroll position and parser alive without that resize.
+        """
+        if self._last_cols <= 0 or self._last_rows <= 0:
+            return
+        if self._window_geometry is None:
+            width, height = float(self.width()), float(self.height())
+            if width <= 0 or height <= 0:
+                return
+            self._window_geometry = (width, height)
+        self._window_mode_changing = not self._retain_session_size
+        if self._window_mode_changing:
+            self._window_mode_timer.start()
+        self._fill_parent()
+
+    def _finish_window_mode_change(self) -> None:
+        # Generic terminals keep this fit until their next ordinary resize.
+        self._window_mode_changing = False
 
     def _measure(self) -> None:
-        cell_w = 6
-        cell_h = 10
-        ascent = 8
+        # Keep subpixel advances: rounding each cell down clips long runs.
+        cell_w = 6.0
+        cell_h = 10.0
+        ascent = 8.0
         for font in (
             self._font,
             self._font_bold,
             self._font_italic,
             self._font_both,
         ):
-            metrics = QFontMetrics(font)
+            metrics = QFontMetricsF(font)
             cell_w = max(
                 cell_w,
                 metrics.horizontalAdvance("M"),
@@ -351,9 +467,14 @@ class TerminalGrid(QQuickPaintedItem):
         if self._ready_emitted:
             return
         self._refit()
-        if self._last_cols <= 0 or self._last_rows <= 0:
+        if (self.width() <= 0 or self.height() <= 0
+                or self._last_cols <= 0 or self._last_rows <= 0):
             QTimer.singleShot(16, self._emit_ready)
             return
+        if self._retain_session_size:
+            # Choose the measured initial layout before ready starts the PTY.
+            # No native window event needs to anticipate a later size change.
+            self.preserve_window_geometry()
         self._ready_emitted = True
         self.ready.emit()
 
@@ -597,14 +718,17 @@ class TerminalGrid(QQuickPaintedItem):
         self.terminalReplyProduced.emit(blob)
 
     def _refit(self) -> None:
-        width = int(self.width())
-        height = int(self.height())
+        if self._window_geometry is not None:
+            self._touch()
+            return
+        width = float(self.width())
+        height = float(self.height())
         if width <= 0 or height <= 0:
             return
-        base_w = max(1, int(self._base_cell_w))
-        base_h = max(1, int(self._base_cell_h))
-        cols = max(16, min(240, width // base_w))
-        rows = max(8, min(80, height // base_h))
+        base_w = max(1.0, self._base_cell_w)
+        base_h = max(1.0, self._base_cell_h)
+        cols = max(16, min(240, int(width // base_w)))
+        rows = max(8, min(80, int(height // base_h)))
         self._cell_w = float(base_w)
         self._cell_h = float(base_h)
         if cols != self._last_cols or rows != self._last_rows:
@@ -627,20 +751,90 @@ class TerminalGrid(QQuickPaintedItem):
     def feed_bytes(self, raw: bytes) -> None:
         if not raw:
             return
+        self._bytes_submitted += len(raw)
         if self._thread is not None and self._thread.isRunning():
             self._bytesIn.emit(bytes(raw))
             return
         text = self._decoder.decode(raw)
+        self._bytes_applied = self._bytes_submitted
         if not text:
             return
         self._vt.feed(text)
         self._flush_replies()
         self._schedule()
 
+    def output_pending(self) -> bool:
+        """Wait for queued parsing and the final coalesced paint request."""
+        return self._bytes_applied < self._bytes_submitted or self._coalesce.isActive()
+
+    def pending_input_bytes(self) -> int:
+        """Bytes not yet represented by a GUI-applied worker snapshot."""
+        return max(0, self._bytes_submitted - self._bytes_applied)
+
+    def hide_replay(self, hidden: bool) -> None:
+        """Suppress replay in the native painter as well as the QML overlay."""
+        self._replay_hidden = bool(hidden)
+        self.setEnabled(not hidden)
+        self.update()
+
+    def startup_replay_ready(self, marker: str) -> bool:
+        snap = self._snap
+        if snap is None or not snap.get("cursor_visible"):
+            return False
+        rows = snap.get("buf") or []
+        cursor_row = int(snap.get("r") or 0)
+        if not 0 <= cursor_row < len(rows):
+            return False
+        line = "".join(cell[0] for cell in rows[cursor_row])
+        prompt = line.lstrip()
+        if not prompt.startswith(("›", "❯", ">")):
+            return False
+        # A printed historic user message can start with the same glyph.
+        # The live empty composer parks its cursor just after that glyph,
+        # including when a dim suggestion is displayed to its right.
+        prefix_width = len(line) - len(prompt) + 2
+        if prompt[1:].strip() and int(snap.get("c") or 0) > prefix_width:
+            return False
+        if not marker:
+            return True  # A genuinely new chat has no history to replay.
+        return self.startup_transcript_visible(marker)
+
+    def startup_transcript_visible(self, marker: str) -> bool:
+        if not marker or self._snap is None:
+            return False
+        snap = self._snap
+        rows = snap.get("buf") or []
+        tail = list((snap.get("history") or [])[-128:]) + rows
+        text = "\n".join("".join(cell[0] for cell in row) for row in tail)
+        return marker in normalized_display_text(text)
+
+    def startup_screen(self) -> tuple[bool, bool]:
+        """Detect the native resume notice and launch banner."""
+        rows = (self._snap or {}).get("buf") or []
+        lines = [line for row in rows if (line := "".join(cell[0] for cell in row).strip())]
+        launch_banner = any("OpenAI Codex" in line for line in lines[:6])
+        resuming = launch_banner and any(
+            line in {"Resuming session…", "Resuming session..."} for line in lines[:8]
+        )
+        return resuming, launch_banner
+
     @Slot(object)
     def _apply_snapshot(self, snap: object) -> None:
         if not isinstance(snap, dict):
             return
+        generation, serial = snap.get("generation"), snap.get("serial")
+        try:
+            if self._thread is None or generation != self._snapshot_generation:
+                return
+            self._apply_current_snapshot(snap)
+        finally:
+            # A reset rejects old contents, but must still release that exact
+            # delivery so the worker can publish the new session's state.
+            if self._thread is not None and isinstance(generation, int) and isinstance(serial, int):
+                self._snapshotApplied.emit(generation, serial)
+
+    def _apply_current_snapshot(self, snap: dict) -> None:
+        self._bytes_applied = int(snap.get("bytes_processed", self._bytes_applied))
         previous = self._snap
         if snap.get("history") is None and previous is not None:
             snap = dict(snap)
@@ -686,6 +880,9 @@ class TerminalGrid(QQuickPaintedItem):
         self._schedule()
 
     def paint(self, painter: QPainter) -> None:
+        if self._replay_hidden:
+            painter.fillRect(QRectF(0, 0, self.width(), self.height()), _color(DEFAULT_BG_RGB))
+            return
         painter.setFont(self._font)
         cell_w = self._cell_w
         cell_h = self._cell_h
@@ -747,6 +944,9 @@ class TerminalGrid(QQuickPaintedItem):
                 if run_flags & BOLD and 0 <= paint_fg <= 7:
                     paint_fg += 8
                 bg_rgb = rgb_of(paint_bg, False)
+                # Keep Codex prompt bands distinct without the bright ANSI gray.
+                if self._muted_prompt_background and paint_bg == 8:
+                    bg_rgb = (0x30, 0x30, 0x30)
                 fg_rgb = rgb_of(paint_fg, True)
                 if run_flags & DIM:
                     fg_rgb = (fg_rgb[0] // 2, fg_rgb[1] // 2, fg_rgb[2] // 2)
@@ -773,7 +973,7 @@ class TerminalGrid(QQuickPaintedItem):
                         painter.setFont(self._font)
                     painter.setPen(_color(fg_rgb))
                     painter.drawText(
-                        rect.toAlignedRect(),
+                        rect,
                         int(
                             Qt.AlignmentFlag.AlignLeft
                             | Qt.AlignmentFlag.AlignVCenter
@@ -828,14 +1028,11 @@ class TerminalGrid(QQuickPaintedItem):
             event.key() == Qt.Key.Key_C
             and mods & Qt.KeyboardModifier.ControlModifier
         ):
-            if self._copy_selection():
-                event.accept()
-                return
-            if mods & Qt.KeyboardModifier.ShiftModifier:
-                # Preserve the terminal convention for Ctrl+Shift+C when
-                # there is no local selection.
-                event.accept()
-                return
+            # This is a desktop chat surface. Copy must never fall through
+            # to the CLI's Ctrl+C interrupt/exit when there is no selection.
+            self._copy_selection()
+            event.accept()
+            return
         mapped = self._map_key(event)
         if mapped is None:
             super().keyPressEvent(event)
@@ -1004,18 +1201,10 @@ class TerminalGrid(QQuickPaintedItem):
         return clip.text() or ""
 
     def _clipboard_payload(self) -> str:
-        clip = QGuiApplication.clipboard()
-        if clip is None:
-            return ""
-        text = clip.text() or ""
-        if text:
-            return text
-        mime = clip.mimeData()
-        if mime is not None and mime.hasImage():
-            # Preserve Codex's native image-paste shortcut when the clipboard
-            # has no text representation.
-            return "\x16"
-        return ""
+        payload, error = read_paste(image_paths=self._paste_image_paths)
+        # An empty error clears feedback from the previous paste attempt.
+        self.pasteError.emit(error)
+        return payload
 
     def _emit_paste(self, text: str) -> None:
         payload = text.replace("\n", "\r")
@@ -1032,23 +1221,15 @@ class TerminalGrid(QQuickPaintedItem):
         shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
         if key == Qt.Key.Key_Shift or key == Qt.Key.Key_Control or key == Qt.Key.Key_Alt:
             return ""
-        if key == Qt.Key.Key_Insert and shift:
-            paste = self._clipboard_text()
-            if paste:
-                self._emit_paste(paste)
-            return ""
-        # Treat both Ctrl+Shift+V (terminal convention) and plain Ctrl+V as
-        # text paste.  Forwarding Ctrl+V to Codex makes it invoke image paste,
-        # which produces the misleading "Failed to paste image" error when
-        # the clipboard contains ordinary text or no image at all.
-        if ctrl and key == Qt.Key.Key_V:
+        # Text and image attachment paths both use the CLI's paste handling.
+        if (key == Qt.Key.Key_Insert and shift) or (ctrl and key == Qt.Key.Key_V):
             paste = self._clipboard_payload()
             if paste:
-                if paste == "\x16":
+                if paste == "\x16" and not self._paste_image_paths:
                     return paste
                 self._emit_paste(paste)
             return ""
-        if ctrl and shift and key == Qt.Key.Key_C:
+        if ctrl and key == Qt.Key.Key_C:
             return ""
         arrows = {
             Qt.Key.Key_Up: ("A", "OA"),

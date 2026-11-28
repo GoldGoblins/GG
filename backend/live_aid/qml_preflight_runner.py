@@ -1,6 +1,20 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from backend.platform_files import (
+    NOFOLLOW,
+    secure_open,
+)
+from backend.platform_support import (
+    private_runtime_root,
+)
+
+
 import hashlib
 import json
 import os
@@ -379,9 +393,7 @@ def build_response_from_gate_report(
 
 
 def _read_request(path: Path) -> dict[str, Any]:
-    runtime_root = Path(
-        f"/run/user/{os.getuid()}"
-    ).resolve(strict=True)
+    runtime_root = private_runtime_root()
 
     if path.is_symlink() or not path.is_file():
         raise QmlPreflightError("REQUEST_FILE_INVALID")
@@ -416,10 +428,10 @@ def _write_new(
         os.O_WRONLY
         | os.O_CREAT
         | os.O_EXCL
-        | os.O_NOFOLLOW
+        | NOFOLLOW
     )
 
-    fd = os.open(path, flags, mode)
+    fd = secure_open(path, flags, mode)
 
     try:
         with os.fdopen(fd, "wb", closefd=False) as handle:

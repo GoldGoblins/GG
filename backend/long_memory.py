@@ -27,10 +27,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-try:
-    import fcntl
-except ImportError:  # pragma: no cover - desktop target is POSIX
-    fcntl = None
+from backend.platform_support import file_locks as fcntl
 
 if __package__:
     from .live_aid.contract import Fact
@@ -188,13 +185,13 @@ def _locked(root: Path):
     try:
         handle = (root / LOCK_NAME).open("a+", encoding="utf-8")
         if fcntl is not None:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            fcntl.flock(handle, fcntl.LOCK_EX)
         yield
     finally:
         if handle is not None:
             try:
                 if fcntl is not None:
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                    fcntl.flock(handle, fcntl.LOCK_UN)
             except OSError:
                 pass
             try:

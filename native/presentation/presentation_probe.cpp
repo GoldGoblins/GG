@@ -8,15 +8,20 @@
 #include <limits>
 #include <string>
 int main(int argc,char** argv) {
-    assert(argc==2&&ggm_abi_version()==1);
-    std::ifstream f(argv[1]);std::string source((std::istreambuf_iterator<char>(f)),{});assert(!source.empty());
+    assert((argc==1||argc==2)&&ggm_abi_version()==1);
+    const bool host_api=argc==2;
+    std::string source="assert(os==nil and io==nil and package==nil and debug==nil and pcall==nil); function GG_DrawJson() return '[]' end";
+    if(host_api){std::ifstream f(argv[1]);source.assign(std::istreambuf_iterator<char>(f),{});assert(!source.empty());}
     for(int n=0;n<50;++n) {
         auto* vm=ggm_lua_create(524288);assert(vm);
         assert(ggm_lua_exec(vm,source.data(),source.size(),"host")==0);
         const char* addon="local f=CreateFrame('Button','Probe');f:SetText('Ready');f:RegisterEvent('SNAPSHOT');f:SetScript('OnEvent',function() f:SetText('Updated') end)";
-        assert(ggm_lua_exec(vm,addon,std::char_traits<char>::length(addon),"probe")==0);
-        GgmSnapshot snap{1,2,3,0,4,2,90,100,1};assert(ggm_lua_snapshot(vm,&snap,"0:0","FOREST")==0);
-        assert(ggm_lua_event(vm,"SNAPSHOT","")==0);std::array<char,65536> json{};
+        if(host_api){
+            assert(ggm_lua_exec(vm,addon,std::char_traits<char>::length(addon),"probe")==0);
+            GgmSnapshot snap{1,2,3,0,4,2,90,100,1};assert(ggm_lua_snapshot(vm,&snap,"0:0","FOREST")==0);
+            assert(ggm_lua_event(vm,"SNAPSHOT","")==0);
+        }
+        std::array<char,65536> json{};
         assert(ggm_lua_frames(vm,json.data(),json.size())>0);
         const char* loop="while true do end";assert(ggm_lua_exec(vm,loop,std::char_traits<char>::length(loop),"budget")==-1);
         const char* oom="retained=string.rep('x',1000000)";assert(ggm_lua_exec(vm,oom,std::char_traits<char>::length(oom),"memory")==-1);
@@ -64,5 +69,5 @@ int main(int argc,char** argv) {
     assert(ggm_pack_instances(&row,1,out.data(),1)==1&&out[15]==.5);
     row.x=std::numeric_limits<double>::quiet_NaN();out.fill(17);
     assert(ggm_pack_instances(&row,1,out.data(),1)==-1&&out[0]==17);
-    std::cout<<"{\"status\":\"PASS\",\"checks\":[\"instance-buffer\",\"audio-voices-limiter-lifetime\",\"audio-reverb-stream-fade-lifetime\",\"audio-stereo-pitch-voice-generation\",\"Lua-events-instructions-memory-lifetime\"]}\n";
+    std::cout<<"{\"status\":\"PASS\",\"lua_host_api_tested\":"<<(host_api?"true":"false")<<",\"checks\":[\"instance-buffer\",\"audio-voices-limiter-lifetime\",\"audio-reverb-stream-fade-lifetime\",\"audio-stereo-pitch-voice-generation\",\"Lua-sandbox-instructions-memory-lifetime\"]}\n";
 }

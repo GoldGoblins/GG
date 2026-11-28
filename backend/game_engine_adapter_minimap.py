@@ -359,6 +359,11 @@ def paint(canvas,painter,rect,row):
     snapshot=getattr(canvas,'_minimap_snapshot_view',None)
     if snapshot is None:snapshot=getattr(canvas.runtime,'snapshot',{})
     player=snapshot.get('player',{})
+    # The QML canvas can paint before its first world snapshot is published.
+    # A pending world has no position or environment to project yet.
+    if not isinstance(player,dict) or not player:
+        painter.fillRect(rect,QColor('#15232b'))
+        return
     from backend.game_engine_adapter_world import environment
     world=environment(snapshot) if player else {}
     inside=player_indoors(canvas.runtime,snapshot)

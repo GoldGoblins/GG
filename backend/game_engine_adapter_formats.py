@@ -1,13 +1,14 @@
 """Original native asset readers and bounded conversion for Qt model panes."""
 from __future__ import annotations
+from backend.platform_support import native_directory, native_library_name
 import base64,hashlib,json,os,struct,sys,tempfile,time
 from pathlib import Path
 from backend.game_engine_adapter_transport import BoundedWorker
 from backend.game_engine_adapter_assets import PROJECT,asset_path
-NATIVE=PROJECT/'backend/native/linux-x86_64'
+NATIVE=native_directory(PROJECT)
 def available():
     try:
-        binary=NATIVE/'libgg_engine_formats.so';receipt=json.loads((NATIVE/'engine-formats-build.json').read_text());digest=hashlib.sha256();root=PROJECT/'native/engine-formats'
+        binary=NATIVE/native_library_name('gg_engine_formats');receipt=json.loads((NATIVE/'engine-formats-build.json').read_text());digest=hashlib.sha256();root=PROJECT/'native/engine-formats'
         for path in sorted(root.rglob('*')):
             if path.is_file() and path.suffix in ('.rs','.h','.toml','.lock'):
                 digest.update(path.relative_to(root).as_posix().encode());digest.update(path.read_bytes())
@@ -17,7 +18,7 @@ class NativeFormats(BoundedWorker):
     def __init__(self,root=None):
         if not available():raise RuntimeError('Verified GgEngine asset readers unavailable')
         env=os.environ.copy();env['PYTHONDONTWRITEBYTECODE']='1';self.root=Path(root or PROJECT/'qml').resolve()
-        self._start_worker([sys.executable,'-B',str(PROJECT/'backend/game_engine_adapter_asset_worker.py'),str(NATIVE/'libgg_engine_formats.so'),str(self.root)],env)
+        self._start_worker([sys.executable,'-B',str(PROJECT/'backend/game_engine_adapter_asset_worker.py'),str(NATIVE/native_library_name('gg_engine_formats')),str(self.root)],env)
         self.request('ping',timeout=3)
     def decode(self,path,*,timeout=1,**kwargs):
         result=self.request('decode',path=str(path),timeout=timeout,**kwargs)
@@ -90,7 +91,8 @@ class AssetCache:
         if not self.discover_chain():raise ValueError('Archive chain not mounted')
         return NativeFormats._unpack(self._reader().request('chain_read',entry=key))[1]
     def texture_path(self,value):
-        path=asset_path(value)
+        from backend.game_engine_adapter_assets import texture_path
+        path=texture_path(value)
         if not path.suffix:
             for suffix in ('.blp','.tga','.png','.svg'):
                 try:

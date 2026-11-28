@@ -1,9 +1,11 @@
 """Finite request transport for the isolated native protocol and login client."""
-import ctypes,json,resource,sys
+import ctypes,json,sys
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from backend.native_worker_limits import apply as apply_worker_limits
 
 def main():
-    resource.setrlimit(resource.RLIMIT_AS,(1024*1024*1024,1024*1024*1024))
-    resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+    apply_worker_limits(1024*1024*1024)
     lib=ctypes.CDLL(sys.argv[1]);pointer=ctypes.c_void_p;size=ctypes.c_size_t
     lib.ggc_abi_version.argtypes=[];lib.ggc_abi_version.restype=ctypes.c_uint32
     if lib.ggc_abi_version()!=1:raise RuntimeError('Native client ABI mismatch')

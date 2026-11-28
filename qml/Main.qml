@@ -1,9 +1,13 @@
 pragma ComponentBehavior: Bound
 
+
+import "components/GGPalette.js" as BasePalette
+import "components" as RuntimeTheme
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Window
 import "components"
+import "components/LiveEyesStatus.js" as EyesStatus
 
 ApplicationWindow {
     id: root
@@ -29,6 +33,18 @@ ApplicationWindow {
     property bool alphaShowDemoFixtures: false
     property bool showProductSourceTabs: false
     property var surfaceHost: null
+    property var paletteRoles: ({})
+    onPaletteRolesChanged: RuntimeTheme.GGTheme.setOverrides(root.paletteRoles)
+    property var uiColorHost: null
+    onUiColorHostChanged: {
+        RuntimeTheme.GGColorContext.backend = root.uiColorHost
+        RuntimeTheme.GGColorContext.hostOverlay = Overlay.overlay
+    }
+    Binding {
+        target: RuntimeTheme.GGColorContext
+        property: "applicationVisible"
+        value: root.visible && root.visibility !== Window.Minimized
+    }
     property var liveAidBackend: null
     readonly property var workspace: workspaceLoader.item
     property string grokWalletJson: "{}"
@@ -39,6 +55,13 @@ ApplicationWindow {
         try { return JSON.parse(root.liveVisionStatusJson) } catch (err) { return {state: "off"} }
     }
     property string cryptoStatusJson: "{}"
+    readonly property var cryptoStatus: {
+        try {
+            var value = JSON.parse(root.cryptoStatusJson || "{}")
+            return value && typeof value === "object" && !Array.isArray(value) ? value : ({})
+        } catch (err) { return ({}) }
+    }
+    onCryptoStatusJsonChanged: root.applyCryptoWalletLabel()
     property bool walletOpen: false
     property real walletX: -1
     property real walletY: -1
@@ -66,6 +89,7 @@ ApplicationWindow {
     property string commandPaletteMode: "COMMAND"
     property var workspaceFolders: []
     property bool workspaceTrusted: true
+    property var dataVaultFolders: []
 
     onSurfaceHostChanged: {
         root.pullCryptoStatus()
@@ -91,19 +115,18 @@ ApplicationWindow {
     property string shellLoadCurrent: "Loading desktop modules and local services"
     property string shellLoadLog: ""
     property int startupServiceProgress: 0
+    property var startupServiceLabels: []
     property int startupStepNumber: 0
     property int startupStepCount: 0
     property bool startupStepBusy: false
     property bool startupFailed: false
     property bool _initialStartupComplete: false
-    property string shellLoadQueueJson: "[]"
     property bool startupModulesReady: false
     property bool _startupShellLoadRequested: false
     property bool startupReady: false
     property bool workspaceLoadFailed: false
-    property var _shellQueue: []
-    property int _shellQueueIndex: 0
-    property var _shellComp: null
+    property string _reloadHostKind: ""
+    property var _reloadCryptoView: null
     property bool _workspaceLoaderReady: false
     property bool _utilityLoaderReady: false
     readonly property int alphaBottomStripMargin: 8
@@ -113,6 +136,20 @@ ApplicationWindow {
     property bool _utilityBound: false
     property bool _workspaceBound: false
 
+    readonly property var startupLoadItems: {
+        var items = [
+            { label: "Programmoduler", done: root.startupModulesReady, active: !root.startupModulesReady },
+            { label: "Arbetsytan", done: root._workspaceLoaderReady, active: root.startupModulesReady && !root._workspaceLoaderReady },
+            { label: "Verktygspanelen", done: root._utilityLoaderReady, active: root.startupModulesReady && !root._utilityLoaderReady }
+        ]
+        for (var i = 0; i < root.startupServiceLabels.length; i++) {
+            items.push({ label: root.startupServiceLabels[i],
+                done: root.startupReady || root.startupStepNumber > i + 1,
+                active: !root.startupReady && root.startupStepNumber === i + 1 })
+        }
+        return items
+    }
+
     onStartupReadyChanged: {
         if (root.startupReady) {
             root.updateShellProgress()
@@ -121,6 +158,7 @@ ApplicationWindow {
     }
 
     onStartupServiceProgressChanged: root.updateShellProgress()
+    onStartupServiceLabelsChanged: root.updateShellProgress()
 
     onStartupModulesReadyChanged: root.requestStartupShellLoad()
 
@@ -128,7 +166,8 @@ ApplicationWindow {
         if (!root.startupModulesReady || root._startupShellLoadRequested)
             return
         root._startupShellLoadRequested = true
-        root.beginShellLoad("LOADING...")
+        root.beginShellLoad("LOADING DESKTOP…")
+        root.updateShellProgress()
     }
     property real deskX: 420
     property real deskY: 240
@@ -138,6 +177,12 @@ ApplicationWindow {
 
     function grabDesk(path) {
         root.deskGrabReady = false
+        var host = root.surfaceHost
+        if (!host || !host.walletCaptureToken || !host.walletCaptureAllowed)
+            return false
+        var captureToken = host.walletCaptureToken()
+        if (captureToken < 0)
+            return false
         var item = root.contentItem
         if (!item || !item.grabToImage) {
             root.deskGrabReady = false
@@ -146,7 +191,8 @@ ApplicationWindow {
         item.grabToImage(function(result) {
             var ok = false
             try {
-                ok = result.saveToFile(path)
+                if (host.walletCaptureAllowed(captureToken))
+                    ok = result.saveToFile(path)
             } catch (err) {
                 ok = false
             }
@@ -179,9 +225,6 @@ ApplicationWindow {
         root.shellLoadPercent = 0
         root.shellLoadCurrent = ""
         root.shellLoadLog = ""
-        root._shellQueue = []
-        root._shellQueueIndex = 0
-        root._shellComp = null
         root._workspaceLoaderReady = false
         root._utilityLoaderReady = false
         root.workspaceLoadFailed = false
@@ -190,28 +233,6 @@ ApplicationWindow {
         root._workspaceBound = false
         workspaceLoader.source = ""
         utilitySurface.source = ""
-    }
-
-    function parseShellQueue() {
-        var raw = root.shellLoadQueueJson
-        if (root.surfaceHost && root.surfaceHost.shellLoadQueue)
-            raw = root.surfaceHost.shellLoadQueue()
-        var rows = []
-        try {
-            rows = JSON.parse(raw || "[]")
-        } catch (err) {
-            rows = []
-        }
-        if (!rows || !rows.length)
-            return ["qml/components/WorkspaceSurface.qml"]
-        return rows
-    }
-
-    function shellUrl(rel) {
-        var path = String(rel || "")
-        if (path.indexOf("qml/") === 0)
-            path = path.slice(4)
-        return Qt.resolvedUrl(path)
     }
 
     function appendShellLog(name) {
@@ -226,84 +247,21 @@ ApplicationWindow {
 
     function updateShellProgress() {
         if (!root._initialStartupComplete) {
-            var assetTotal = Math.max(1, root._shellQueue.length + 2)
-            var assetsComplete = Math.min(
-                root._shellQueueIndex,
-                root._shellQueue.length
-            )
+            var assetsComplete = root.startupModulesReady ? 1 : 0
             if (root._workspaceLoaderReady)
                 assetsComplete += 1
             if (root._utilityLoaderReady)
                 assetsComplete += 1
-            var assetProgress = assetsComplete / assetTotal
-            var serviceProgress = Math.max(
-                0,
-                Math.min(100, root.startupServiceProgress)
-            ) / 100
-            root.shellLoadPercent = Math.round(
-                (assetProgress * 0.9 + serviceProgress * 0.1) * 100
-            )
+            var serviceTotal = root.startupServiceLabels.length
+            var serviceComplete = Math.round(root.startupServiceProgress * serviceTotal / 100)
+            root.shellLoadPercent = Math.min(99, Math.round(
+                (assetsComplete + serviceComplete) * 100 / (3 + serviceTotal)
+            ))
             return
         }
 
-        // Later manual reloads only recreate QML surfaces; local services are
-        // already connected, so show the existing surface-load progress.
-        var reloadTotal = Math.max(1, root._shellQueue.length + 2)
-        var reloadComplete = Math.min(
-            root._shellQueueIndex,
-            root._shellQueue.length
-        )
-        if (root._workspaceLoaderReady)
-            reloadComplete += 1
-        if (root._utilityLoaderReady)
-            reloadComplete += 1
-        root.shellLoadPercent = Math.round(
-            reloadComplete * 100 / reloadTotal
-        )
-    }
-
-    function loadNextShellFile() {
-        if (root._shellQueueIndex >= root._shellQueue.length) {
-            root.updateShellProgress()
-            root.loadDesktopShell()
-            return
-        }
-        var rel = String(root._shellQueue[root._shellQueueIndex] || "")
-        root.shellLoadCurrent = rel
-        root.appendShellLog(rel)
-        root.updateShellProgress()
-        var comp = Qt.createComponent(
-            root.shellUrl(rel),
-            Component.Asynchronous
-        )
-        root._shellComp = comp
-        if (!comp) {
-            root.onShellCompFinished()
-            return
-        }
-        if (comp.status === Component.Ready
-            || comp.status === Component.Error)
-            root.onShellCompFinished()
-        else
-            comp.statusChanged.connect(root.onShellCompFinished)
-    }
-
-    function onShellCompFinished() {
-        var comp = root._shellComp
-        if (comp && comp.status === Component.Loading)
-            return
-        if (comp) {
-            if (comp.status === Component.Error)
-                root.appendShellLog(String(comp.errorString() || "component error"))
-            try {
-                comp.statusChanged.disconnect(root.onShellCompFinished)
-            } catch (err) {
-            }
-        }
-        root._shellComp = null
-        root._shellQueueIndex += 1
-        root.updateShellProgress()
-        Qt.callLater(root.loadNextShellFile)
+        root.shellLoadPercent = (root._workspaceLoaderReady ? 50 : 0)
+            + (root._utilityLoaderReady ? 50 : 0)
     }
 
     function loadDesktopShell() {
@@ -326,7 +284,7 @@ ApplicationWindow {
             return root.surfaceHost
         })
         item.accentColor = Qt.binding(function() {
-            return root.cyan
+            return RuntimeTheme.GGTheme.accent
         })
         item.frameBorder = Qt.binding(function() {
             return root.frameBorder
@@ -363,8 +321,9 @@ ApplicationWindow {
             return root.alphaTelemetryWidth
         })
         item.accentColor = Qt.binding(function() {
-            return root.cyan
+            return RuntimeTheme.GGTheme.accent
         })
+        item.paletteRoles = Qt.binding(function() {return root.paletteRoles})
         item.frameBorder = Qt.binding(function() {
             return root.frameBorder
         })
@@ -405,6 +364,10 @@ ApplicationWindow {
         })
         item.accentColorRequested.connect(function(value) {
             root.cyan = value
+            root.persistDesktopSettings()
+        })
+        item.paletteRolesRequested.connect(function(value) {
+            root.paletteRoles = RuntimeTheme.GGTheme.normalizeOverrides(value)
             root.persistDesktopSettings()
         })
         item.frameBorderRequested.connect(function(value) {
@@ -463,14 +426,33 @@ ApplicationWindow {
     }
 
     function beginShellLoad(label) {
+        root._reloadHostKind = label === "RELOAD" && root.workspace ? root.workspace.hostKind : ""
+        root._reloadCryptoView = root._reloadHostKind === "CRYPTO" ? root.workspace.cryptoView : null
         root.shellNonce += 1
         root.shellLoadLabel = label
         root.shellLoading = true
         root.unloadDesktopShell()
-        root._shellQueue = root.parseShellQueue()
-        root._shellQueueIndex = 0
-        if (String(label) !== "RELOAD")
-            Qt.callLater(root.loadNextShellFile)
+        Qt.callLater(root.loadDesktopShell)
+    }
+
+    function requestShellReload() {
+        if (!root.shellLoading && root.surfaceHost && root.surfaceHost.reloadQml)
+            root.surfaceHost.reloadQml()
+    }
+
+    function reloadShell() {
+        if (root.shellLoading)
+            return
+        root.shellLoadLabel = "RELOAD"
+        root.shellLoadCurrent = "Kopplar loss arbetsvyn"
+        root.shellLoading = true
+        reloadShellTimer.start()
+    }
+
+    Timer {
+        id: reloadShellTimer
+        interval: 32
+        onTriggered: root.beginShellLoad("RELOAD")
     }
 
     function finishShellLoad() {
@@ -490,10 +472,18 @@ ApplicationWindow {
             if (utilitySurface.item)
                 root.bindUtility(utilitySurface.item)
             root.applyVisualProfile()
+            if (root._reloadHostKind) {
+                var hostKind = root._reloadHostKind
+                root._reloadHostKind = ""
+                workspaceLoader.item.pendingCryptoView = root._reloadCryptoView
+                root._reloadCryptoView = null
+                workspaceLoader.item.setHostKind(hostKind)
+            }
         } catch (err) {
             root.shellLoadCurrent = "LOAD FAILED"
             root.appendShellLog("shell bind · " + String(err))
         }
+        var prepareChat = !root._initialStartupComplete
         root._shellHydrated = true
         root.startupServiceProgress = 100
         root.startupStepBusy = false
@@ -503,21 +493,21 @@ ApplicationWindow {
         root._initialStartupComplete = true
         root.updateShellProgress()
         root.shellLoading = false
-        // The visual shell is ready now. Run the optional wallet/session
-        // refresh after the first paint so a slow scan cannot strand the
-        // full-window loading overlay at 100%.
+        // Let the desktop open while the selected terminal replays its chat.
         var hydratedNonce = root.shellNonce
         Qt.callLater(function() {
-            if (root.shellNonce === hydratedNonce && root._shellHydrated)
-                root.hydrateDesktopShell()
+            if (root.shellNonce !== hydratedNonce || !root._shellHydrated)
+                return
+            if (prepareChat && root.surfaceHost && root.surfaceHost.prepareStartupChat)
+                root.surfaceHost.prepareStartupChat()
+            root.hydrateDesktopShell()
         })
     }
 
     function applyCryptoWalletLabel() {
         var label = "WALLET · DISCONNECTED"
         try {
-            var parsed = JSON.parse(root.cryptoStatusJson || "{}")
-            var w = parsed.wallet || {}
+            var w = root.cryptoStatus.wallet || {}
             if (w.label)
                 label = String(w.label)
             else {
@@ -539,7 +529,6 @@ ApplicationWindow {
         root.appendShellLog("hydrate · wallet")
         root.appendShellLog("hydrate · chats")
         root.appendShellLog("hydrate · crypto")
-        root.appendShellLog("hydrate · snippets")
         root.appendShellLog("hydrate · media")
         root.shellLoadCurrent = "desktop state"
         try {
@@ -551,8 +540,6 @@ ApplicationWindow {
             else
                 root.pullCryptoStatus()
             root.applyCryptoWalletLabel()
-            if (workspace && workspace.refreshSiteFiles)
-                workspace.refreshSiteFiles()
             if (workspace && workspace.applyCryptoWalletLabel)
                 workspace.applyCryptoWalletLabel()
             if (utilitySurface.item && utilitySurface.item.refresh)
@@ -568,21 +555,22 @@ ApplicationWindow {
     readonly property bool narrowLayout: width < 1050
     readonly property bool compactTelemetry: width < 1450
 
-    property color canvas: "#121212"
-    property color surface: "#161616"
-    readonly property color line: "#6a6a6a"
-    readonly property color textMain: "#e6e6e6"
-    readonly property color textMuted: "#8a8a8a"
-    property color cyan: "#8a8a8a"
-    property color frameBorder: "#4a4a4a"
+    property color canvas: RuntimeTheme.GGTheme.canvas
+    property color surface: RuntimeTheme.GGTheme.panel
+    readonly property color line: RuntimeTheme.GGTheme.edge
+    readonly property color textMain: RuntimeTheme.GGTheme.bright
+    readonly property color textMuted: RuntimeTheme.GGTheme.dim
+    property color cyan: BasePalette.accent
+    onCyanChanged: RuntimeTheme.GGTheme.legacyAccent=root.cyan
+    property color frameBorder: RuntimeTheme.GGTheme.edge
     property int frameRadius: 4
     property bool showOpenTabInInput: false
     property bool showInnerEditorChrome: true
     property bool desktopShell: false
     property bool appFullscreen: false
-    readonly property color violet: "#b6a6c8"
-    readonly property color green: "#8db89a"
-    readonly property color amber: "#c8a97e"
+    readonly property color violet: RuntimeTheme.GGTheme.purple
+    readonly property color green: RuntimeTheme.GGTheme.positive
+    readonly property color amber: RuntimeTheme.GGTheme.warning
 
     signal bridgeSubmit(
         string text,
@@ -597,6 +585,38 @@ ApplicationWindow {
     )
     signal bridgeAssignmentClear()
 
+    function addDataVaultReference(branch, path, source) {
+        var terminal = root.engineTarget === "GROK_TUI" ? "ws.tui.grok" : "ws.tui.gpt"
+        if (composer.nativeTuiTarget && (!root.surfaceHost || !root.surfaceHost.dataVaultDraftReference(terminal, branch, path)))
+            return false
+        dataVaultPopup.close()
+        root.narrowPane = "CHAT"
+        if (!composer.nativeTuiTarget)
+            Qt.callLater(function() { composer.addDraftReference(source) })
+        return true
+    }
+
+    Connections {
+        target: root.workspace
+        ignoreUnknownSignals: true
+        function onDataVaultReferenceRequested(branch, path, source) {
+            if (!root.addDataVaultReference(branch, path, source))
+                root.workspace.liveAidEvidenceSummary = "Chatten är inte redo."
+        }
+        function onKnowledgePromptRequested(text) {
+            // Stage a question in the active motor. Enter remains the normal
+            // user submission path, including its existing task approvals.
+            var draft = String(text || "").replace(/\u001b/g, "")
+            if (root.surfaceHost && (root.engineTarget === "GPT_TUI" || root.engineTarget === "FLOW_TUI")) {
+                root.surfaceHost.gptTuiWrite("\u001b[200~" + draft + "\u001b[201~")
+            } else if (root.surfaceHost && root.engineTarget === "GROK_TUI") {
+                root.surfaceHost.grokTuiWrite("\u001b[200~" + draft + "\u001b[201~")
+            } else {
+                composer.setDraft(draft)
+            }
+        }
+    }
+
     Connections {
         target: root.surfaceHost
         function onGrokWalletChanged(payload) {
@@ -606,9 +626,7 @@ ApplicationWindow {
             root.gptWalletJson = payload
         }
         function onQmlLiveReload() {
-            if (!root.shellLoading)
-                root.beginShellLoad("RELOAD")
-            Qt.callLater(root.loadNextShellFile)
+            Qt.callLater(root.reloadShell)
         }
         function onWebOperatorCommand(payload) {
             if (root.workspace && root.workspace.applyWebOperator)
@@ -889,7 +907,7 @@ ApplicationWindow {
             if (engine === "GPT_TUI" || engine === "GROK_TUI"
                     || engine === "GROK_WORKER" || engine === "LOCAL_QWEN"
                     || engine === "FLOW_TUI")
-                root.engineTarget = engine
+                root.engineTarget = engine === "GPT_TUI" && root.engineTarget === "FLOW_TUI" ? "FLOW_TUI" : engine
             if (engine === "GPT_TUI" && root.surfaceHost) {
                 Qt.callLater(function() {
                     if (root.surfaceHost && root.surfaceHost.activateGptTui)
@@ -979,10 +997,7 @@ ApplicationWindow {
             return
         }
         if (id === "workbench.reload") {
-            if (!root.shellLoading)
-                root.beginShellLoad("RELOAD")
-            if (root.surfaceHost && root.surfaceHost.restartDesktop)
-                root.surfaceHost.restartDesktop()
+            root.requestShellReload()
             return
         }
         if (id.indexOf("workspace.") === 0) {
@@ -1087,10 +1102,22 @@ ApplicationWindow {
     }
 
     Timer {
-        interval: 30000
-        running: true
+        objectName: "cryptoShellRefreshTimer"
+        interval: root.cryptoStatus.refreshing === true
+            || (root.cryptoStatus.wallet || {}).rpc_loading === true
+            || String((root.cryptoStatus.ui_operation || {}).state || "") === "running" ? 1000 : 30000
+        running: root.visible && root.visibility !== Window.Minimized
         repeat: true
         onTriggered: root.pullCryptoStatus()
+    }
+
+    Connections {
+        target: root.surfaceHost
+        ignoreUnknownSignals: true
+        function onCryptoStatusUpdated(raw) {
+            if (raw && raw !== root.cryptoStatusJson)
+                root.cryptoStatusJson = raw
+        }
     }
 
     function persistDesktopSettings() {
@@ -1102,6 +1129,7 @@ ApplicationWindow {
             "telemetryWidth": root.alphaTelemetryWidth,
             "utilityHeight": root.alphaUtilityHeight,
             "accentColor": root.colorHex(root.cyan),
+            "paletteRoles": RuntimeTheme.GGTheme.normalizeOverrides(root.paletteRoles),
             "frameBorder": root.colorHex(root.frameBorder),
             "frameRadius": root.frameRadius,
             "showOpenTabInInput": root.showOpenTabInInput,
@@ -1110,7 +1138,8 @@ ApplicationWindow {
             "showDemoFixtures": root.alphaShowDemoFixtures,
             "desktopShell": root.desktopShell,
             "workspaceFolders": root.workspaceFolders || [],
-            "workspaceTrusted": root.workspaceTrusted
+            "workspaceTrusted": root.workspaceTrusted,
+            "dataVaultFolders": root.dataVaultFolders
         }))
     }
 
@@ -1771,7 +1800,32 @@ ApplicationWindow {
     }
 
     function toggleAppFullscreen() {
+        if (root.surfaceHost && root.surfaceHost.prepareWindowModeChange)
+            root.surfaceHost.prepareWindowModeChange()
         root.appFullscreen = !root.appFullscreen
+    }
+
+    function toggleAppMaximized() {
+        if (root.surfaceHost && root.surfaceHost.prepareWindowModeChange)
+            root.surfaceHost.prepareWindowModeChange()
+        if (root.appFullscreen) {
+            root.appFullscreen = false
+            return
+        }
+        if (root.desktopShell) {
+            root.desktopShell = false
+            return
+        }
+        if (root.visibility === Window.Maximized) {
+            root.showNormal()
+            // A window first shown maximized may have no saved normal size yet.
+            if (root.width < root.minimumWidth)
+                root.width = Math.max(root.minimumWidth, 1280)
+            if (root.height < root.minimumHeight)
+                root.height = Math.max(root.minimumHeight, 800)
+        } else {
+            root.showMaximized()
+        }
     }
 
     title: "GG AI Desktop · Alpha"
@@ -1779,9 +1833,10 @@ ApplicationWindow {
     height: 800
     minimumWidth: 820
     minimumHeight: 620
-    flags: root.desktopShell && !root.appFullscreen
-        ? (Qt.FramelessWindowHint | Qt.WindowStaysOnBottomHint)
-        : Qt.Window
+    // The frame's legend row supplies the window title and controls in all modes.
+    flags: Qt.Window | Qt.FramelessWindowHint
+        | (root.desktopShell && !root.appFullscreen
+           ? Qt.WindowStaysOnBottomHint : 0)
     visibility: root.appFullscreen
         ? Window.FullScreen
         : (root.desktopShell ? Window.Windowed : Window.Maximized)
@@ -2409,7 +2464,7 @@ ApplicationWindow {
         }
     }
 
-    GgFrame {
+    GgFrame { property string uiColorScope: "ui.widget.Main.GgFrame.1";
         id: topBar
         anchors.left: parent.left
         anchors.right: parent.right
@@ -2417,41 +2472,47 @@ ApplicationWindow {
         anchors.leftMargin: 12
         anchors.rightMargin: 12
         anchors.topMargin: 12
-        height: 54
-        leftLegend: "GG AI DESKTOP"
+        height: root.narrowLayout ? 82 : 54
+        leftLegend: "GG AI DESKTOP · ALPHA"
+        topGaps: [{start: windowChrome.controlsStart,
+                   end: windowChrome.controlsStart + windowChrome.controlsWidth}]
+        topRightReserved: width - windowChrome.controlsStart
         backgroundColor: root.surface
         borderColor: root.frameBorder
         radius: root.frameRadius
         padding: 12
-        leftLegendColor: "#e6edf3"
+        leftLegendColor: RuntimeTheme.GGTheme.bright
 
         Item {
             width: parent.width
-            height: 22
+            height: root.narrowLayout ? 54 : 22
 
             Row {
+                id: topBarActions
+                objectName: "topBarActionsRow"
                 anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
+                anchors.top: root.narrowLayout ? parent.top : undefined
+                anchors.verticalCenter: root.narrowLayout ? undefined : parent.verticalCenter
                 spacing: 14
 
-                Text {
+                GGText { colorKey: "ui.Main.1";
                     text: "OBSIDIAN / LEDGER"
-                    color: "#c8cdd4"
+                    color: RuntimeTheme.GGTheme.text
                     font.family: "monospace"
                     font.pixelSize: 13
                 }
 
-                Text {
+                GGText { colorKey: "ui.Main.2";
                     text: "·"
-                    color: "#a8b0b8"
+                    color: RuntimeTheme.GGTheme.muted
                     font.family: "monospace"
                     font.pixelSize: 13
                 }
 
-                Text {
+                GGText { colorKey: "ui.Main.3";
                     visible: root.desktopShell
                     text: "DESKTOP"
-                    color: "#c8a97e"
+                    color: RuntimeTheme.GGTheme.accent
                     font.family: "monospace"
                     font.pixelSize: 13
                     font.bold: true
@@ -2462,19 +2523,19 @@ ApplicationWindow {
                     }
                 }
 
-                Text {
+                GGText { colorKey: "ui.Main.4";
                     visible: root.desktopShell
                     text: "·"
-                    color: "#a8b0b8"
+                    color: RuntimeTheme.GGTheme.muted
                     font.family: "monospace"
                     font.pixelSize: 13
                 }
 
-                Text {
+                GGText { colorKey: "ui.Main.5";
                     id: settingsButton
                     objectName: "topBarSettingsButton"
                     text: "SETTINGS"
-                    color: root.settingsOpen ? "#e6edf3" : "#c8cdd4"
+                    color: root.settingsOpen ? RuntimeTheme.GGTheme.bright : RuntimeTheme.GGTheme.text
                     font.family: "monospace"
                     font.pixelSize: 13
                     font.bold: root.settingsOpen
@@ -2486,18 +2547,18 @@ ApplicationWindow {
                     }
                 }
 
-                Text {
+                GGText { colorKey: "ui.Main.6";
                     text: "·"
-                    color: "#a8b0b8"
+                    color: RuntimeTheme.GGTheme.muted
                     font.family: "monospace"
                     font.pixelSize: 13
                 }
 
-                Text {
+                GGText { colorKey: "ui.Main.7";
                     id: commandPaletteButton
                     objectName: "topBarCommandPaletteButton"
                     text: "COMMANDS"
-                    color: root.commandPaletteOpen ? "#e6edf3" : "#c8cdd4"
+                    color: root.commandPaletteOpen ? RuntimeTheme.GGTheme.bright : RuntimeTheme.GGTheme.text
                     font.family: "monospace"
                     font.pixelSize: 13
                     font.bold: root.commandPaletteOpen
@@ -2509,50 +2570,40 @@ ApplicationWindow {
                     }
                 }
 
-                Text {
+                GGText { colorKey: "ui.Main.8";
                     text: "·"
-                    color: "#a8b0b8"
+                    color: RuntimeTheme.GGTheme.muted
                     font.family: "monospace"
                     font.pixelSize: 13
                 }
 
-                Text {
+                GGText { colorKey: "ui.Main.9";
                     id: reloadButton
                     objectName: "topBarReloadButton"
                     text: "RELOAD"
-                    color: "#c8cdd4"
+                    color: RuntimeTheme.GGTheme.text
                     font.family: "monospace"
                     font.pixelSize: 13
 
                     MouseArea {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (root.shellLoading)
-                                return
-                            root.beginShellLoad("RELOAD")
-                            // RELOAD clears both loaders first. Queue the
-                            // normal shell pipeline again so the button cannot
-                            // strand the desktop in an empty workspace.
-                            Qt.callLater(root.loadNextShellFile)
-                            if (root.surfaceHost && root.surfaceHost.restartDesktop)
-                                root.surfaceHost.restartDesktop()
-                        }
+                        onClicked: root.requestShellReload()
                     }
                 }
 
-                Text {
+                GGText { colorKey: "ui.Main.10";
                     text: "·"
-                    color: "#a8b0b8"
+                    color: RuntimeTheme.GGTheme.muted
                     font.family: "monospace"
                     font.pixelSize: 13
                 }
 
-                Text {
+                GGText { colorKey: "ui.Main.11";
                     id: fullscreenButton
                     objectName: "topBarFullscreenButton"
                     text: root.appFullscreen ? "EXIT FULLSCREEN" : "FULLSCREEN"
-                    color: root.appFullscreen ? root.amber : "#c8cdd4"
+                    color: root.appFullscreen ? root.amber : RuntimeTheme.GGTheme.text
                     font.family: "monospace"
                     font.pixelSize: 13
                     font.bold: root.appFullscreen
@@ -2566,42 +2617,61 @@ ApplicationWindow {
             }
 
             Row {
+                objectName: "topBarPaneRow"
                 visible: root.narrowLayout
-                anchors.centerIn: parent
+                anchors.left: parent.left
+                anchors.bottom: parent.bottom
                 spacing: 6
 
-                GgButton {
+                GgButton { property string uiColorScope: "ui.control.Main.1";
                     text: "CHAT"
                     checkable: true
                     checked: root.narrowPane === "CHAT"
                     onClicked: root.narrowPane = "CHAT"
                 }
 
-                GgButton {
+                GgButton { property string uiColorScope: "ui.control.Main.2";
                     text: "WORKSPACE"
                     checkable: true
                     checked: root.narrowPane === "WORKSPACE"
                     onClicked: root.narrowPane = "WORKSPACE"
                 }
+
+                GgButton {
+                    objectName: "narrowDataVaultButton"
+                    text: "DATAVALV"
+                    onClicked: dataVaultPopup.open()
+                }
+            }
+
+            GgButton {
+                objectName: "compactDataVaultButton"
+                visible: root.compactTelemetry && !root.narrowLayout
+                anchors.left: topBarActions.right
+                anchors.leftMargin: 14
+                anchors.verticalCenter: parent.verticalCenter
+                height: 22
+                text: "DATAVALV"
+                onClicked: dataVaultPopup.open()
             }
 
             Row {
+                objectName: "topBarStatusRow"
                 anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
+                anchors.bottom: root.narrowLayout ? parent.bottom : undefined
+                anchors.verticalCenter: root.narrowLayout ? undefined : parent.verticalCenter
                 spacing: 16
 
-                Text {
+                GGText { colorKey: "ui.Main.12";
+                    objectName: "liveEyesIndicator"
                     visible: root.liveEyes.state !== "off"
-                    text: root.liveEyes.state === "live"
-                          ? "ÖGON · " + (root.liveEyes.received_fps || 0) + " fps"
-                          : "ÖGON · " + (root.liveEyes.state === "error" ? "FEL" : "VÄNTAR")
-                    color: root.liveEyes.state === "live" && root.liveEyes.frame_age_ms <= 2000
-                           ? root.green : root.amber
+                    text: EyesStatus.title(root.liveEyes)
+                    textFormat: Text.PlainText
+                    color: EyesStatus.fresh(root.liveEyes) ? root.green : root.amber
                     font.family: "monospace"
                     font.pixelSize: 13
                     ToolTip.visible: eyesStopArea.containsMouse
-                    ToolTip.text: (root.liveEyes.reason || "Skärmfångst aktiv")
-                                  + "\nKlicka för att stoppa skärmdelningen."
+                    ToolTip.text: EyesStatus.tooltip(root.liveEyes)
                     MouseArea {
                         id: eyesStopArea
                         anchors.fill: parent
@@ -2614,9 +2684,9 @@ ApplicationWindow {
                     }
                 }
 
-                Text {
+                GGText { colorKey: "ui.Main.13";
                     text: "LOCAL · ALPHA"
-                    color: root.cyan
+                    color: RuntimeTheme.GGTheme.accent
                     font.family: "monospace"
                     font.pixelSize: 13
                 }
@@ -2626,15 +2696,8 @@ ApplicationWindow {
                     width: walletChipRow.width
                     height: walletChipRow.height
                     readonly property string walletShort: {
-                        if (workspace) {
-                            var live = String(workspace.cryptoWalletLabel || "")
-                            if (live.indexOf("WALLET · ") === 0
-                                    && live.indexOf("DISCONNECTED") < 0)
-                                return live.slice(9)
-                        }
                         try {
-                            var parsed = JSON.parse(root.cryptoStatusJson || "{}")
-                            var w = parsed.wallet || {}
+                            var w = root.cryptoStatus.wallet || {}
                             var key = String(w.pubkey || "")
                             if (key.length >= 8)
                                 return key.slice(0, 4) + "…" + key.slice(-4)
@@ -2649,24 +2712,24 @@ ApplicationWindow {
                     Row {
                         id: walletChipRow
                         spacing: 0
-                        Text {
+                        GGText { colorKey: "ui.Main.14";
                             text: "WALLET"
-                            color: walletChipRow.parent.walletOn ? root.green : "#c8cdd4"
+                            color: walletChipRow.parent.walletOn ? root.green : RuntimeTheme.GGTheme.text
                             font.family: "monospace"
                             font.pixelSize: 13
                             font.bold: walletChipRow.parent.walletOn
                         }
-                        Text {
+                        GGText { colorKey: "ui.Main.15";
                             text: walletChipRow.parent.walletOn
                                 ? (" · " + walletChipRow.parent.walletShort)
                                 : " · DISCONNECTED"
-                            color: walletChipRow.parent.walletOn ? "#e6edf3" : "#c8cdd4"
+                            color: walletChipRow.parent.walletOn ? RuntimeTheme.GGTheme.bright : RuntimeTheme.GGTheme.text
                             font.family: "monospace"
                             font.pixelSize: 13
                         }
-                        Text {
+                        GGText { colorKey: "ui.Main.16";
                             text: root.walletOpen ? "  ▴" : "  ▾"
-                            color: walletChipRow.parent.walletOn ? root.green : "#c8cdd4"
+                            color: walletChipRow.parent.walletOn ? root.green : RuntimeTheme.GGTheme.text
                             font.family: "monospace"
                             font.pixelSize: 13
                         }
@@ -2686,15 +2749,29 @@ ApplicationWindow {
                                     root.walletX = Math.max(12, root.width - 346)
                                     root.walletY = 44
                                 }
-                                if (root.surfaceHost
-                                        && root.surfaceHost.cryptoStatus)
-                                    root.cryptoStatusJson = root.surfaceHost.cryptoStatus()
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    GgWindowChrome { property string uiColorScope: "ui.widget.Main.GgWindowChrome.4";
+        id: windowChrome
+        anchors.fill: parent
+        z: 20000
+        targetWindow: root
+        titleFrame: topBar
+        backgroundColor: root.surface
+        foregroundColor: topBar.leftLegendColor
+        desktopShell: root.desktopShell
+        fullscreen: root.appFullscreen
+        onWindowModeChangeRequested: {
+            if (root.surfaceHost && root.surfaceHost.prepareWindowModeChange)
+                root.surfaceHost.prepareWindowModeChange()
+        }
+        onMaximizeRequested: root.toggleAppMaximized()
     }
 
     Item {
@@ -2737,7 +2814,7 @@ ApplicationWindow {
                       )
                 height: body.height
                 // A1.2.1.1: GgFrame is visual chrome only.
-                GgFrame {
+                GgFrame { property string uiColorScope: "ui.widget.Main.GgFrame.5";
                     id: chatChrome
                     anchors.fill: parent
                     leftLegend: "CHAT · UNIVERSAL OPERATIONAL STREAM"
@@ -2748,7 +2825,7 @@ ApplicationWindow {
                     radius: root.frameRadius
                 }
 
-                GrokTuiHole {
+                GrokTuiHole { property string uiColorScope: "ui.widget.Main.GrokTuiHole.6";
                     id: grokTuiHost
                     objectName: "grokTuiHost"
                     terminalId: "ws.tui.grok"
@@ -2764,15 +2841,15 @@ ApplicationWindow {
                     surfaceHost: root.surfaceHost
                 }
 
-                GrokTuiHole {
+                GrokTuiHole { property string uiColorScope: "ui.widget.Main.GrokTuiHole.7";
                     id: gptTuiHost
                     objectName: "gptTuiHost"
                     terminalId: "ws.tui.gpt"
-                    visible: root.engineTarget === "GPT_TUI"
+                    visible: root.engineTarget === "GPT_TUI" || root.engineTarget === "FLOW_TUI"
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.bottom: composer.top
+                    anchors.bottom: flowTuiHost.visible ? flowTuiHost.top : composer.top
                     anchors.leftMargin: chatChrome.padding
                     anchors.rightMargin: chatChrome.padding
                     anchors.topMargin: chatChrome.topChrome
@@ -2780,19 +2857,24 @@ ApplicationWindow {
                     surfaceHost: root.surfaceHost
                 }
 
-                FlowTuiHole {
+                FlowAssistantDock { property string uiColorScope: "ui.widget.Main.FlowTuiHole.8";
                     id: flowTuiHost
                     objectName: "flowTuiHost"
                     visible: root.engineTarget === "FLOW_TUI"
+                        || (root.engineTarget === "GPT_TUI" && flowTuiHost.hasActivity)
                     anchors.left: parent.left
                     anchors.right: parent.right
-                    anchors.top: parent.top
                     anchors.bottom: composer.top
+                    height: implicitHeight
                     anchors.leftMargin: chatChrome.padding
                     anchors.rightMargin: chatChrome.padding
                     anchors.topMargin: chatChrome.topChrome
                     anchors.bottomMargin: 0
                     surfaceHost: root.surfaceHost
+                    onDetailsRequested: {
+                        if (workspace && workspace.setHostKind)
+                            workspace.setHostKind("FLOW")
+                    }
                 }
 
                 Flickable {
@@ -2816,7 +2898,7 @@ ApplicationWindow {
                     enabled: visible
                     flickableDirection: Flickable.VerticalFlick
                     boundsBehavior: Flickable.StopAtBounds
-                    ScrollBar.vertical: GgScrollBar {
+                    ScrollBar.vertical: GgScrollBar { property string uiColorScope: "ui.widget.Main.GgScrollBar.9";
                         objectName: "chatScrollBar"
                         keepVisible: true
                         policy: chatFlick.visible
@@ -2904,7 +2986,7 @@ ApplicationWindow {
                                         streamDelegate.model.nodeKind
                                     )
                                     sourceComponent: Component {
-                                        GrokWorkStream {
+                                        GrokWorkStream { property string uiColorScope: "ui.widget.Main.GrokWorkStream.10";
                                             width: grokLoader.width
                                             authorLabel: streamDelegate.model.authorLabel
                                             nodeKind: streamDelegate.model.nodeKind
@@ -2933,7 +3015,7 @@ ApplicationWindow {
                                         streamDelegate.model.nodeKind
                                     )
                                     sourceComponent: Component {
-                                        ChatActivityEvent {
+                                        ChatActivityEvent { property string uiColorScope: "ui.widget.Main.ChatActivityEvent.11";
                                             width: activityLoader.width
                                             authorLabel: streamDelegate.model.authorLabel
                                             nodeKind: streamDelegate.model.nodeKind
@@ -2959,7 +3041,7 @@ ApplicationWindow {
                                         streamDelegate.model.nodeKind
                                     )
                                     sourceComponent: Component {
-                                        WorkObject {
+                                        WorkObject { property string uiColorScope: "ui.widget.Main.WorkObject.12";
                                             width: toolLoader.width
                                             objectType: {
                                                 var body = String(
@@ -3004,7 +3086,7 @@ ApplicationWindow {
                                             streamDelegate.model.nodeKind
                                         )
                                     sourceComponent: Component {
-                                        ChatNode {
+                                        ChatNode { property string uiColorScope: "ui.widget.Main.ChatNode.13";
                                             authorLabel: streamDelegate.model.authorLabel
                                             nodeKind: streamDelegate.model.nodeKind
                                             bodyText: streamDelegate.model.bodyText
@@ -3053,7 +3135,7 @@ ApplicationWindow {
                                 anchors.leftMargin: 16
                                 spacing: 6
 
-                                GgFrame {
+                                GgFrame { property string uiColorScope: "ui.widget.Main.GgFrame.14";
                                     id: chatCodeblock
                                     width: parent.width
                                         - liveAidColumn.width
@@ -3069,8 +3151,8 @@ ApplicationWindow {
                                     rightLegend: workspace && workspace.editorDirty
                                         ? "BUFFER · UNSAVED"
                                         : "BUFFER · DISK BASE"
-                                    backgroundColor: "#070a0e"
-                                    borderColor: "#6a6a6a"
+                                    backgroundColor: RuntimeTheme.GGTheme.canvas
+                                    borderColor: RuntimeTheme.GGTheme.edge
 
                                     Flickable {
                                         id: codeblockFlick
@@ -3098,7 +3180,7 @@ ApplicationWindow {
                                             text: workspace && workspace.editorLoaded
                                                 ? workspace.editorText
                                                 : ""
-                                            color: "#d8dee9"
+                                            color: RuntimeTheme.GGTheme.text
                                             readOnly: true
                                             selectByMouse: true
                                             selectByKeyboard: true
@@ -3107,16 +3189,16 @@ ApplicationWindow {
                                             wrapMode: TextEdit.NoWrap
                                             font.family: "monospace"
                                             font.pixelSize: 12
-                                            selectionColor: "#3a3a3a"
-                                            selectedTextColor: "#f2f2f2"
+                                            selectionColor: RuntimeTheme.GGTheme.selected
+                                            selectedTextColor: RuntimeTheme.GGTheme.bright
 
-                                            SelectionGuard {
+                                            SelectionGuard { property string uiColorScope: "ui.widget.Main.SelectionGuard.15";
                                                 editor: codeblockView
                                             }
                                         }
 
-                                        ScrollBar.vertical: GgScrollBar {}
-                                        ScrollBar.horizontal: GgScrollBar {}
+                                        ScrollBar.vertical: GgScrollBar { property string uiColorScope: "ui.widget.Main.GgScrollBar.16";}
+                                        ScrollBar.horizontal: GgScrollBar { property string uiColorScope: "ui.widget.Main.GgScrollBar.17";}
                                     }
                                 }
 
@@ -3128,7 +3210,7 @@ ApplicationWindow {
                                     )
                                     height: parent.height
 
-                                    ChatLiveAidWork {
+                                    ChatLiveAidWork { property string uiColorScope: "ui.widget.Main.ChatLiveAidWork.18";
                                         id: chatLiveAidWork
                                         width: parent.width
                                         height: parent.height
@@ -3187,7 +3269,7 @@ ApplicationWindow {
                             }
                         }
 
-                        WorkObject {
+                        WorkObject { property string uiColorScope: "ui.widget.Main.WorkObject.19";
                             visible: root.alphaShowDemoFixtures
                             width: parent.width
                             objectType: "TERMINAL"
@@ -3200,7 +3282,7 @@ ApplicationWindow {
                                 + "No exit status claimed."
                         }
 
-                        WorkObject {
+                        WorkObject { property string uiColorScope: "ui.widget.Main.WorkObject.20";
                             visible: root.alphaShowDemoFixtures
                             width: parent.width
                             objectType: "CODE"
@@ -3226,7 +3308,7 @@ ApplicationWindow {
                     anchors.rightMargin: 10
                     height: root.bridgeBusy ? chatStatusStrip.implicitHeight : 0
 
-                    ActivityStrip {
+                    ActivityStrip { property string uiColorScope: "ui.widget.Main.ActivityStrip.21";
                         id: chatStatusStrip
                         anchors.left: parent.left
                         anchors.right: parent.right
@@ -3240,7 +3322,7 @@ ApplicationWindow {
                 }
 
                 // A1.2.1.1: ordinary chatSurface owns composer geometry.
-                ContextComposer {
+                ContextComposer { property string uiColorScope: "ui.widget.Main.ContextComposer.22";
                     id: composer
                     anchors.left: parent.left
                     anchors.right: parent.right
@@ -3373,7 +3455,7 @@ ApplicationWindow {
                         }
                     ]
                     asynchronous: true
-                    visible: !root.narrowLayout || root.narrowPane === "WORKSPACE"
+                    visible: !root.shellLoading && (!root.narrowLayout || root.narrowPane === "WORKSPACE")
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
@@ -3392,8 +3474,10 @@ ApplicationWindow {
                         }
                         if (status === Loader.Error) {
                             root.workspaceLoadFailed = true
-                            root.shellLoadCurrent = "LOAD FAILED"
-                            root.appendShellLog(String(errorString() || "workspace"))
+                            root.shellLoadCurrent = "WorkspaceSurface.qml · LADDNINGSFEL"
+                            root.appendShellLog(root.shellLoadCurrent)
+                            if (root._initialStartupComplete)
+                                root.shellLoading = false
                         }
                     }
                 }
@@ -3416,6 +3500,7 @@ ApplicationWindow {
                     anchors.bottomMargin: 0
                     objectName: "utilitySurfaceLoader"
                     asynchronous: true
+                    visible: !root.shellLoading
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
@@ -3439,7 +3524,7 @@ ApplicationWindow {
                 }
             }
 
-            TelemetryRail {
+            TelemetryRail { property string uiColorScope: "ui.widget.Main.TelemetryRail.23";
                 id: telemetry
                 property real visualOffsetX: 0
                 property real visualOffsetY: 0
@@ -3466,11 +3551,10 @@ ApplicationWindow {
                 bridgeState: root.bridgeBusy ? "BUSY" : "CONNECTED"
                 frameBorder: root.frameBorder
                 frameRadius: root.frameRadius
-                snippetModel: workspace ? workspace.snippetModel : null
-                activeSnippet: workspace ? workspace.siteRelativePath : ""
                 chatSessionsJson: root.chatSessionsJson
                 activeChatSession: root.activeChatSession
                 cryptoStatusJson: root.cryptoStatusJson
+                cryptoSnapshot: root.cryptoStatus
                 onCryptoAccountChosen: function(pubkey) {
                     if (!root.surfaceHost || !root.surfaceHost.cryptoSelectAccount)
                         return
@@ -3479,14 +3563,10 @@ ApplicationWindow {
                         root.cryptoStatusJson = raw
                     root.applyCryptoWalletLabel()
                 }
-                onSnippetChosen: function(path) {
-                    if (workspace)
-                        workspace.chooseSnippet(path)
-                }
                 onChatSessionChosen: function(sessionId, engine) {
                     root.activeChatSession = sessionId
                     if (engine === "GPT_TUI" || engine === "GROK_TUI" || engine === "GROK_WORKER" || engine === "LOCAL_QWEN")
-                        root.engineTarget = engine
+                        root.engineTarget = engine === "GPT_TUI" && root.engineTarget === "FLOW_TUI" ? "FLOW_TUI" : engine
                     if (engine === "GPT_TUI" && root.surfaceHost) {
                         // Let the visibility binding commit before the host
                         // validates/resumes the selected PTY.
@@ -3505,132 +3585,197 @@ ApplicationWindow {
     Rectangle {
         id: shellLoadOverlay
         objectName: "shellLoadOverlay"
+        readonly property color activeColor: BasePalette.color(26) // #af87ff
         z: 10000
         anchors.fill: parent
         visible: root.shellLoading
-        color: root.canvas
+        color: BasePalette.canvas
+
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.AllButtons
+            onWheel: function(wheel) { wheel.accepted = true }
+        }
 
         Column {
-            objectName: "shellLoadFileLog"
-            anchors.left: parent.left
+            id: shellLoadSteps
+            objectName: "shellLoadSteps"
             anchors.top: parent.top
+            anchors.left: parent.left
             anchors.margins: 18
-            width: Math.min(parent.width - 36, 640)
+            width: Math.min(480, parent.width - 36)
+            visible: !root.startupFailed
             spacing: 4
 
-            Text {
-                width: parent.width
-                text: root.shellLoadLog
-                color: "#a8b0b8"
-                font.family: "monospace"
-                font.pixelSize: 12
-                wrapMode: Text.NoWrap
+            Repeater {
+                model: root._initialStartupComplete ? [] : root.startupLoadItems
+
+                Text {
+                    required property var modelData
+                    objectName: "shellLoadStep"
+                    width: parent.width
+                    text: (modelData.done ? "+  " : modelData.active ? "●  " : "·  ") + modelData.label
+                    color: modelData.active ? shellLoadOverlay.activeColor
+                        : modelData.done ? BasePalette.muted : BasePalette.dim
+                    font.family: "monospace"
+                    font.pixelSize: 12
+                    elide: Text.ElideRight
+                }
             }
 
             Text {
+                objectName: "shellLoadActiveDetail"
+                visible: text.length > 0
                 width: parent.width
-                visible: root.shellLoadCurrent.length > 0
                 text: root.shellLoadCurrent
-                color: "#c8a97e"
+                textFormat: Text.PlainText
+                color: shellLoadOverlay.activeColor
                 font.family: "monospace"
-                font.pixelSize: 12
-                wrapMode: Text.NoWrap
-                elide: Text.ElideMiddle
+                font.pixelSize: 11
+                elide: Text.ElideRight
+            }
+
+            Item {
+                width: parent.width
+                height: Math.min(shellLoadEvents.implicitHeight,
+                    Math.max(0, shellLoadReadout.y - shellLoadSteps.y - y - 12))
+                clip: true
+
+                Text {
+                    id: shellLoadEvents
+                    objectName: "shellLoadEvents"
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    text: root.shellLoadLog
+                    textFormat: Text.PlainText
+                    color: BasePalette.muted
+                    font.family: "monospace"
+                    font.pixelSize: 11
+                }
             }
         }
 
         Column {
+            id: shellLoadReadout
+            objectName: "shellLoadReadout"
             anchors.centerIn: parent
-            spacing: 14
-            width: 280
+            width: Math.min(280, parent.width - 36)
+            spacing: 12
 
             Text {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 text: root.shellLoadLabel
-                color: "#c8a97e"
+                color: root.startupFailed ? BasePalette.negative : shellLoadOverlay.activeColor
                 font.family: "monospace"
-                font.pixelSize: 14
-                font.bold: true
+                font.pixelSize: 12
             }
 
             Rectangle {
                 id: shellLoadTrack
+                visible: !root.startupFailed
                 width: parent.width
-                height: 8
-                color: "#161616"
-                border.color: root.line
-                border.width: 1
+                height: 6
+                color: BasePalette.line
 
                 Rectangle {
-                    anchors.left: parent.left
-                    anchors.top: parent.top
-                    anchors.bottom: parent.bottom
-                    anchors.margins: 1
-                    width: Math.max(
-                        0,
-                        (parent.width - 2) * root.shellLoadPercent / 100
-                    )
-                    color: "#c8a97e"
+                    id: shellLoadFill
+                    objectName: "shellLoadProgressFill"
+                    width: parent.width * root.shellLoadPercent / 100
+                    height: parent.height
+                    color: BasePalette.dim
                 }
 
                 Rectangle {
-                    id: startupActivity
-                    visible: root.startupStepBusy
-                    width: 24
-                    height: parent.height - 2
-                    y: 1
-                    color: "#f0d6ad"
-
-                    XAnimator {
-                        target: startupActivity
-                        from: 2
-                        to: Math.max(
-                            2,
-                            shellLoadTrack.width - startupActivity.width - 2
-                        )
-                        duration: 750
-                        loops: Animation.Infinite
-                        running: root.startupStepBusy
-                    }
+                    objectName: "shellLoadProgressActive"
+                    visible: root.shellLoadPercent < 100
+                    width: Math.min(16, Math.max(3, shellLoadFill.width))
+                    x: Math.max(0, shellLoadFill.width - width)
+                    height: shellLoadTrack.height
+                    color: shellLoadOverlay.activeColor
                 }
             }
 
             Text {
+                visible: !root.startupFailed
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
-                text: String(Math.round(root.shellLoadPercent)) + "%"
-                color: root.textMuted
+                text: String(root.shellLoadPercent) + "%"
+                color: BasePalette.dim
                 font.family: "monospace"
                 font.pixelSize: 12
             }
 
             Text {
+                objectName: "shellLoadFileLog"
+                visible: root.startupFailed && root.shellLoadCurrent.length > 0
                 width: parent.width
-                visible: root.startupStepNumber > 0
                 horizontalAlignment: Text.AlignHCenter
-                text: "LOCAL SERVICES · STEP "
-                    + String(root.startupStepNumber)
-                    + "/"
-                    + String(root.startupStepCount)
-                    + (root.startupStepBusy
-                        ? " · WORKING"
-                        : (root.startupFailed ? " · FAILED" : " · STEP DONE"))
-                color: root.textMuted
+                text: root.shellLoadCurrent
+                textFormat: Text.PlainText
+                color: BasePalette.text
                 font.family: "monospace"
-                font.pixelSize: 10
-            }
-
-            BufferMark {
-                objectName: "shellLoadBuffer"
-                anchors.horizontalCenter: parent.horizontalCenter
-                active: root.shellLoading
-                cell: 6
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
             }
         }
     }
 
-    WalletPopup {
+    Dialog {
+        id: dataVaultPopup
+        objectName: "dataVaultPopup"
+        anchors.centerIn: parent
+        width: Math.min(490, root.width - 24)
+        height: Math.min(540, root.height - 24)
+        title: "DATAVALV"
+        modal: true
+        standardButtons: Dialog.Close
+        background: Rectangle {
+            color: RuntimeTheme.GGTheme.panel
+            border.color: RuntimeTheme.GGTheme.edge
+            radius: root.frameRadius
+        }
+    }
+
+    DataVault {
+        id: dataVault
+        objectName: "dataVault"
+        parent: dataVaultPopup.visible ? dataVaultPopup.contentItem : telemetry.vaultContainer
+        anchors.fill: parent
+        host: root.surfaceHost
+        mountedFolders: root.dataVaultFolders
+        expanded: dataVaultPopup.visible
+        activeSiteFile: workspace ? workspace.siteRelativePath : ""
+        onExpandRequested: dataVaultPopup.open()
+        onFoldersEdited: function(folders) {
+            root.dataVaultFolders = folders
+            root.persistDesktopSettings()
+        }
+        onAddReferenceRequested: function(branch, path, source) {
+            dataVault.referenceAdded(root.addDataVaultReference(branch, path, source))
+        }
+        onTextChosen: function(branch, path, document) {
+            if (workspace) {
+                root.narrowPane = "WORKSPACE"
+                if (workspace.openVaultFile(branch, path, document))
+                    dataVaultPopup.close()
+                else
+                    dataVault.message = "Spara eller kasta ändringarna i CODE först."
+            }
+        }
+        onSiteChosen: function(path) {
+            if (workspace) {
+                root.narrowPane = "WORKSPACE"
+                if (workspace.chooseSnippet(path))
+                    dataVaultPopup.close()
+                else
+                    dataVault.message = "Spara eller kasta ändringarna i CODE först."
+            }
+        }
+    }
+
+    WalletPopup { property string uiColorScope: "ui.widget.Main.WalletPopup.25";
         id: walletPopup
         objectName: "walletPopup"
         z: 9999
@@ -3644,14 +3789,18 @@ ApplicationWindow {
         visualWidth: root.visualSurfaceMetric("wallet", "width", -1)
         visualHeight: root.visualSurfaceMetric("wallet", "height", -1)
         statusJson: root.cryptoStatusJson
+        statusSnapshot: root.cryptoStatus
+        externallyManagedStatus: true
         onRequestClose: root.walletOpen = false
         onWalletStatusUpdated: function(raw) {
             root.cryptoStatusJson = raw
             root.applyCryptoWalletLabel()
         }
         onOpenDesk: {
-            if (workspace)
-                workspace.setHostKind("CRYPTO")
+            if (workspace) {
+                workspace.openCrypto("WALLET")
+                root.narrowPane = "WORKSPACE"
+            }
         }
         onXChanged: {
             if (visible)
@@ -3667,7 +3816,7 @@ ApplicationWindow {
         }
     }
 
-    SettingsPopup {
+    SettingsPopup { property string uiColorScope: "ui.widget.Main.SettingsPopup.26";
         id: settingsPopup
         objectName: "settingsPopup"
         z: 9999
@@ -3678,7 +3827,8 @@ ApplicationWindow {
         y: root.settingsY < 0 ? 60 : root.settingsY
         chatWidthRatio: root.alphaChatWidthRatio
         telemetryWidth: root.alphaTelemetryWidth
-        accentColor: root.cyan
+        accentColor: RuntimeTheme.GGTheme.accent
+        paletteRoles: root.paletteRoles
         frameBorder: root.frameBorder
         frameRadius: root.frameRadius
         layoutLocked: root.visualLayoutLocked
@@ -3717,6 +3867,10 @@ ApplicationWindow {
         }
         onAccentColorChangedByUser: function(value) {
             root.cyan = value
+            root.persistDesktopSettings()
+        }
+        onPaletteRolesChangedByUser: function(value) {
+            root.paletteRoles=RuntimeTheme.GGTheme.normalizeOverrides(value)
             root.persistDesktopSettings()
         }
         onFrameBorderChangedByUser: function(value) {
@@ -3827,7 +3981,7 @@ ApplicationWindow {
         }
     }
 
-    CommandPalette {
+    CommandPalette { property string uiColorScope: "ui.widget.Main.CommandPalette.27";
         id: commandPalette
         objectName: "commandPalette"
         parent: root.contentItem
@@ -3851,7 +4005,7 @@ ApplicationWindow {
         onDismissed: root.commandPaletteOpen = false
     }
 
-    VisualLayoutOverlay {
+    VisualLayoutOverlay { property string uiColorScope: "ui.widget.Main.VisualLayoutOverlay.28";
         id: visualLayoutOverlay
         objectName: "visualLayoutOverlay"
         parent: root.contentItem
@@ -3865,7 +4019,7 @@ ApplicationWindow {
         sourcePath: root.visualSourcePath
         sourceStatus: root.visualSourceStatus
         frameBorder: root.frameBorder
-        accentColor: root.cyan
+        accentColor: RuntimeTheme.GGTheme.accent
 
         onSurfaceResizeRequested: function(surfaceId, corner, dx, dy) {
             root.resizeVisualSurface(surfaceId, corner, dx, dy)
@@ -3881,7 +4035,7 @@ ApplicationWindow {
         onSourceCloseRequested: root.closeVisualSource()
     }
 
-    WebAgentCursor {
+    WebAgentCursor { property string uiColorScope: "ui.widget.Main.WebAgentCursor.29";
         id: deskAgentCursor
         objectName: "deskAgentCursor"
         parent: root.contentItem

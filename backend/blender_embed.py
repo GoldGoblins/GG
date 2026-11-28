@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.platform_support import platform_path
 
 import ctypes
 import os
@@ -24,7 +25,7 @@ from backend.grok_tui_embed import cached_quick_item, _descendants
 XPROP = Path("/usr/bin/xprop")
 HOLE_NAME = "workspaceExternalHole"
 TOKENS = ("blender",)
-LOG_PATH = Path("/tmp/gg-blender-embed.log")
+LOG_PATH = Path(platform_path("/tmp/gg-blender-embed.log"))
 _X11 = None
 
 
@@ -61,6 +62,16 @@ def _xprop(*args: str) -> str:
 
 
 def _sidecar_pids() -> set[int]:
+    if os.name == "nt":
+        import psutil
+        found = set()
+        for process in psutil.process_iter(["pid", "name", "cmdline"]):
+            try:
+                if process.info["name"].lower() == "blender.exe" and any("gg_blender_sidecar" in arg for arg in process.info["cmdline"] or []):
+                    found.add(process.pid)
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+        return found
     found: set[int] = set()
     proc = Path("/proc")
     try:
@@ -163,6 +174,9 @@ def _x11_tree_xids(pids: set[int], tokens: tuple[str, ...]) -> list[int]:
 
 
 def _window_xids(pids: set[int], tokens: tuple[str, ...]) -> list[int]:
+    if os.name == "nt":
+        from backend.windows_windows import window_ids
+        return window_ids(pids, tokens)
     raw = _xprop("-root", "_NET_CLIENT_LIST")
     found: list[int] = []
     seen: set[int] = set()
@@ -248,8 +262,8 @@ class BlenderEmbed(QObject):
             self._error = "BLENDER_QT_MISSING"
             return False
         platform = str(app.platformName() or "")
-        if platform != "xcb":
-            self._error = "EXT_NEEDS_X11_HOST platform=" + platform
+        if platform not in ("xcb", "windows"):
+            self._error = "EXT_UNSUPPORTED_HOST platform=" + platform
             _log(self._error)
             return False
         path = blender_bin()
@@ -470,3 +484,9 @@ class BlenderEmbed(QObject):
         child.resize(rect.width(), rect.height())
         if not child.isVisible():
             child.show()
+
+
+# Keep X11's foreign-window path on Linux. Windows must retain Blender's
+# native HWND and perform network/process discovery away from Qt's thread.
+if os.name == "nt":
+    from backend.windows_blender_embed import WindowsBlenderEmbed as BlenderEmbed

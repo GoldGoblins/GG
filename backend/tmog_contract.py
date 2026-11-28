@@ -3,7 +3,10 @@ from __future__ import annotations
 from backend.application_paths import DATA_HOME, HOME
 
 import os
-import pwd
+try:
+    import pwd
+except ImportError:
+    pwd = None
 import socket
 import subprocess
 import threading
@@ -63,6 +66,7 @@ PROC_STATES = {
 
 _prev_times: dict[int, tuple[float, int]] = {}
 _prev_mono = 0.0
+_snapshot_mono = 0.0
 CPU_WINDOW = 0.4
 MIN_RATE_DT = 0.05
 IO_WINDOW = 0.1
@@ -1373,6 +1377,9 @@ def _nvidia_gpu_busy() -> float | None:
 
 
 def pulse() -> dict[str, Any]:
+    if os.name == "nt":
+        from backend.windows_telemetry import pulse as windows_pulse
+        return windows_pulse()
     global _prev_mono
     now = time.monotonic()
     dt = now - _prev_mono if _prev_mono else 0.0
@@ -1415,8 +1422,11 @@ def pulse() -> dict[str, Any]:
     }
 
 
-def snapshot(page: str = "") -> dict[str, Any]:
-    global _prev_mono, _last_snap
+def snapshot(page: str = "", *, live: dict[str, Any] | None = None) -> dict[str, Any]:
+    if os.name == "nt":
+        from backend.windows_telemetry import snapshot as windows_snapshot
+        return windows_snapshot(page, live=live)
+    global _snapshot_mono, _last_snap
     kind = str(page or "").strip().upper()
     full = kind == ""
     now = time.monotonic()
@@ -1431,16 +1441,17 @@ def snapshot(page: str = "") -> dict[str, Any]:
     want_core_hist = full or kind == "PERFORMANCE"
     want_gpus = full or kind in {"SUMMARY", "PERFORMANCE", "SYSTEM"}
     want_drivers = full or kind == "DRIVERS"
-    dt = now - _prev_mono if _prev_mono else 0.0
+    dt = now - _snapshot_mono if _snapshot_mono else 0.0
     clk = _clk()
     mem = _meminfo()
     load1, load5, load15 = _loadavg()
-    cpu_rows = _cpu_times()
-    cpu_pcts = _cpu_pcts(cpu_rows)
+    cpu_pcts = (_cpu_pcts(_cpu_times()) if live is None else
+                [float(live.get("cpu_busy") or 0)] + list(live.get("cores") or []))
     overall = cpu_pcts[0] if cpu_pcts else 0.0
     mhz = _cpu_mhz()
-    _refresh_slow_meters(now, force=True)
-    gpu_busy = _gpu_busy()
+    if live is None:
+        _refresh_slow_meters(now, force=True)
+    gpu_busy = _gpu_busy() if live is None else live.get("gpu_busy")
     per_core = cpu_pcts[1:]
     while len(_core_hist) < len(per_core):
         _core_hist.append([])
@@ -1460,14 +1471,20 @@ def snapshot(page: str = "") -> dict[str, Any]:
             core_hist.append(list(_core_hist[index]))
     temps = _temps(1 if kind == "SUMMARY" else 3)
     temp_c = temps[0]["c"] if temps else 0.0
-    energy = _energy(now)
+    energy = (_energy(now) if live is None else
+              {"watts": live.get("energy_w"), "source": live.get("energy_source") or "AC"})
     pressure = _pressure()
-    rx, tx, iface = _net_bytes()
-    rx_bps, tx_bps = _io_rate(_net_win, now, rx, tx, IO_WINDOW, _last_net)
-    dread, dwrite = _disk_bytes()
-    read_bps, write_bps = _io_rate(
-        _disk_win, now, dread, dwrite, IO_WINDOW, _last_disk
-    )
+    if live is None:
+        rx, tx, iface = _net_bytes()
+        rx_bps, tx_bps = _io_rate(_net_win, now, rx, tx, IO_WINDOW, _last_net)
+        dread, dwrite = _disk_bytes()
+        read_bps, write_bps = _io_rate(
+            _disk_win, now, dread, dwrite, IO_WINDOW, _last_disk
+        )
+    else:
+        iface = str(live.get("net_iface") or "")
+        rx_bps, tx_bps = live.get("net_rx_bps", 0), live.get("net_tx_bps", 0)
+        read_bps, write_bps = live.get("disk_read_bps", 0), live.get("disk_write_bps", 0)
     procs: list[dict[str, Any]] = []
     users: dict[str, int] = {}
     if want_procs:
@@ -1482,7 +1499,7 @@ def snapshot(page: str = "") -> dict[str, Any]:
     else:
         run, total = _task_hint()
         tasks = {"running": run, "total": total, "tombstones": 0}
-    _prev_mono = now
+    _snapshot_mono = now
     user_rows = [
         {"name": name, "procs": count}
         for name, count in sorted(users.items(), key=lambda item: item[1], reverse=True)[:16]

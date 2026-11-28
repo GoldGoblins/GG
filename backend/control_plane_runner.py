@@ -9,6 +9,27 @@ then performs one same-directory atomic replacement with rollback on failure.
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from backend.platform_files import (
+    NOFOLLOW,
+    mode_matches,
+    owned_by_current_user,
+    secure_open,
+    set_private_mode,
+    sync_directory,
+)
+from backend.platform_support import (
+    executable_path,
+    host_environment,
+    private_runtime_root,
+    workspace_root,
+)
+
+
 import difflib
 import hashlib
 import json
@@ -26,7 +47,7 @@ except ModuleNotFoundError:  # Direct fixed runner invocation.
 
 
 PROJECT = Path(__file__).resolve().parents[1]
-REPO = PROJECT.parents[1]
+REPO = workspace_root()
 TARGET = REPO / contract.TARGET_RELATIVE_PATH
 MAX_TARGET_BYTES = 327680
 
@@ -47,7 +68,7 @@ def sha256_bytes(data: bytes) -> str:
 
 
 def _runtime_root() -> Path:
-    root = Path(f"/run/user/{os.getuid()}")
+    root = private_runtime_root()
     resolved = root.resolve(strict=True)
     if resolved != root or not resolved.is_dir():
         raise ControlApplyError("RUNTIME_ROOT_INVALID")
@@ -63,15 +84,15 @@ def _safe_cli_path(raw: str, prefix: str, require_file: bool) -> Path:
         if path.is_symlink() or not path.is_file():
             raise ControlApplyError("CLI_FILE_INVALID:" + prefix)
         info = path.stat()
-        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
+        if not owned_by_current_user(path) or not mode_matches(path, 0o600):
             raise ControlApplyError("CLI_FILE_OWNER_MODE_INVALID:" + prefix)
     else:
         if path.is_symlink() or not path.is_dir():
             raise ControlApplyError("CLI_DIRECTORY_INVALID:" + prefix)
         info = path.stat()
-        if info.st_uid != os.getuid():
+        if not owned_by_current_user(path):
             raise ControlApplyError("CLI_DIRECTORY_OWNER_INVALID")
-        if stat.S_IMODE(info.st_mode) != 0o700:
+        if not mode_matches(path, 0o700):
             raise ControlApplyError("CLI_DIRECTORY_MODE_INVALID")
     return path
 
@@ -89,9 +110,9 @@ def _read_json(path: Path, maximum: int = 131072) -> Any:
 
 
 def _write_exclusive(path: Path, data: bytes) -> None:
-    fd = os.open(
+    fd = secure_open(
         path,
-        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW,
         0o600,
     )
     with os.fdopen(fd, "wb") as handle:
@@ -102,20 +123,20 @@ def _write_exclusive(path: Path, data: bytes) -> None:
 
 def _git(*args: str, timeout: int = 30) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(
-        ["/usr/bin/git", "-C", str(REPO), *args],
+        [executable_path("git"), "-C", str(REPO), *args],
         check=False,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         timeout=timeout,
-        env={
+        env=host_environment({
             "PATH": "/usr/bin:/bin",
             "LC_ALL": "C",
             "PYTHONDONTWRITEBYTECODE": "1",
             "GIT_OPTIONAL_LOCKS": "0",
             "GIT_TERMINAL_PROMPT": "0",
             "GIT_NO_REPLACE_OBJECTS": "1",
-        },
+        }),
     )
 
 
@@ -211,18 +232,18 @@ def _run_regression(candidate_project: Path) -> None:
         if path.is_symlink() or not path.is_file():
             raise ControlApplyError("REGRESSION_TEST_MISSING:" + relative)
         result = subprocess.run(
-            ["/usr/bin/python3", "-B", str(path)],
+            [executable_path("python3"), "-B", str(path)],
             cwd=str(candidate_project),
             check=False,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=120,
-            env={
+            env=host_environment({
                 "PATH": "/usr/bin:/bin",
                 "LC_ALL": "C",
                 "PYTHONDONTWRITEBYTECODE": "1",
-            },
+            }),
         )
         if result.returncode != 0:
             detail = (result.stdout + b"\n" + result.stderr).decode(
@@ -241,9 +262,9 @@ def _replace_target(candidate: bytes, original: bytes, original_mode: int) -> No
             path.unlink()
         except FileNotFoundError:
             pass
-        fd = os.open(
+        fd = secure_open(
             path,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW,
             stat.S_IMODE(original_mode),
         )
         with os.fdopen(fd, "wb") as handle:
@@ -257,21 +278,13 @@ def _replace_target(candidate: bytes, original: bytes, original_mode: int) -> No
         materialize(rollback, original)
         os.replace(temporary, TARGET)
         applied = True
-        directory_fd = os.open(TARGET.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
+        sync_directory(TARGET.parent)
         if TARGET.read_bytes() != candidate:
             raise ControlApplyError("HOST_POSTIMAGE_MISMATCH")
     except Exception:
         if applied and rollback.is_file() and not rollback.is_symlink():
             os.replace(rollback, TARGET)
-            directory_fd = os.open(TARGET.parent, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(directory_fd)
-            finally:
-                os.close(directory_fd)
+            sync_directory(TARGET.parent)
         raise
     finally:
         for path in (temporary, rollback):
@@ -291,9 +304,9 @@ def execute(evidence_raw: str, request_raw: str) -> dict[str, object]:
     if task_root.is_symlink() or not task_root.is_dir():
         raise ControlApplyError("SELFDEV_TASK_ROOT_INVALID")
     info = task_root.stat()
-    if info.st_uid != os.getuid():
+    if not owned_by_current_user(task_root):
         raise ControlApplyError("SELFDEV_TASK_OWNER_INVALID")
-    if stat.S_IMODE(info.st_mode) != 0o700:
+    if not mode_matches(task_root, 0o700):
         raise ControlApplyError("SELFDEV_TASK_MODE_INVALID")
 
     if (task_root / "apply-receipt.json").exists():

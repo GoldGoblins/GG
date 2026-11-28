@@ -4,7 +4,7 @@ import QtQuick3D
 CustomMaterial {
     property bool uTrilinear: true
     property int uMipCount: 0
-    property TextureInput uMipTable: TextureInput { texture: Texture { source:Qt.resolvedUrl("../game/framexml/white.png");minFilter:Texture.Nearest;magFilter:Texture.Nearest } }
+    property TextureInput uMipTable: TextureInput { texture: Texture { source:Qt.resolvedUrl("engine/white.png");minFilter:Texture.Nearest;magFilter:Texture.Nearest } }
     property TextureInput uTexture: TextureInput { texture: Texture { source:"../game/textures/white.png" } }
     property int uFrames: 1
     property vector2d uAtlasGrid: Qt.vector2d(1,1)

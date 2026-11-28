@@ -131,9 +131,9 @@ def main() -> int:
         "write_notifier": None,
     }
     writes: list[bytes] = []
-    old_write = surface_module.os.write
+    old_write = surface_module._write_pty
     try:
-        surface_module.os.write = lambda _fd, data: (
+        surface_module._write_pty = lambda _fd, data: (
             writes.append(bytes(data)) or len(data)
         )
         host.set_tui_chat_line_handler(lambda _id, text: text == "ja")
@@ -150,7 +150,7 @@ def main() -> int:
         ):
             raise AssertionError("approval Enter was not accepted")
     finally:
-        surface_module.os.write = old_write
+        surface_module._write_pty = old_write
     if b"\x03" in b"".join(writes):
         raise AssertionError("approval still cancels the native TUI")
     if b"\x15" not in b"".join(writes):
@@ -158,7 +158,7 @@ def main() -> int:
 
     paste_writes: list[bytes] = []
     try:
-        surface_module.os.write = lambda _fd, data: (
+        surface_module._write_pty = lambda _fd, data: (
             paste_writes.append(bytes(data)) or len(data)
         )
         host.set_tui_chat_line_handler(lambda _id, _text: False)
@@ -172,7 +172,7 @@ def main() -> int:
         ):
             raise AssertionError("Enter after pasted URL was not accepted")
     finally:
-        surface_module.os.write = old_write
+        surface_module._write_pty = old_write
     if b"".join(paste_writes) != url.encode("utf-8") + b"\r":
         raise AssertionError("pasted URL or its Enter was truncated")
     host._sessions.clear()

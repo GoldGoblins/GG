@@ -8,9 +8,10 @@ saved-character party chat.  Passwords use the existing bounded scrypt format;
 neither plaintext passwords nor password arguments enter a durable receipt.
 """
 from __future__ import annotations
+from backend.platform_files import secure_open, NOFOLLOW, CLOEXEC, NONBLOCK, sync_directory
 
 import copy
-import fcntl
+from backend.platform_support import file_locks as fcntl
 import hashlib
 import os
 import time
@@ -463,7 +464,7 @@ class ChannelStoreMixin:
                 return
             path = self._path('.session.lock')
             self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
-            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            fd = secure_open(path, os.O_RDWR | os.O_CREAT | NOFOLLOW | CLOEXEC, 0o600)
             try:
                 try:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

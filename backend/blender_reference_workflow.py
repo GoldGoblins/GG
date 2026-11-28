@@ -7,7 +7,8 @@ uses the available image tool outside this module; no provider key is needed.
 from __future__ import annotations
 
 from contextlib import contextmanager
-import fcntl
+from backend.application_paths import STATE_ROOT
+from backend.platform_support import file_locks as fcntl
 import hashlib
 import json
 import os
@@ -21,7 +22,7 @@ import uuid
 SCHEMA = "gg.blender-reference-workflow.v1"
 PROJECT = Path(__file__).resolve().parents[1]
 SKILL = PROJECT / "skills/gg-blender-reference-workflow/SKILL.md"
-ROOT = Path.home() / ".local/state/goldgoblins/gg-ai-desktop/blender-modeling"
+ROOT = STATE_ROOT / "blender-modeling"
 VIEWS = ("front", "side", "back", "three_quarter")
 PREFERRED_IMAGE_MODEL = "gpt-image-2.5-sunburst"
 OPERATIONS = ("create", "references", "setup", "capture", "review", "export", "finish", "status", "lessons")
@@ -36,7 +37,7 @@ def matches(text: str) -> bool:
 def render_context(text: str, budget: int = 1000) -> str:
     if not matches(text):
         return ""
-    lines = ["[GG BLENDER WORKFLOW]", "Read " + str(SKILL),
+    lines = ["[GG BLENDER WORKFLOW]", "Read " + SKILL.as_posix(),
              "One text or image starts the task. Generate coherent references with the image tool; prefer "
              + PREFERRED_IMAGE_MODEL + "; record the actual reported model honestly.",
              "Use gg-model for isolated Blender workspace, frozen references, fixed-camera clay/silhouette/material "

@@ -129,7 +129,8 @@ def _mix_black(color: str, amount: float) -> str:
 def _asset_file(asset: dict[str, Any]) -> Path | None:
     source = _text(asset.get("source"), "", 512)
     if source.startswith("file:"):
-        path = Path(unquote(urlparse(source).path))
+        from backend.platform_support import local_file_path
+        path = local_file_path(source)
         return path if path.is_file() else None
     relative = _text(asset.get("relative_source"), "", 256)
     if not relative:

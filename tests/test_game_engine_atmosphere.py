@@ -16,7 +16,7 @@ from backend.game_engine_world_effects import environment_anchors,lamp_beacons,_
 def main():
     app=QCoreApplication([])
     engine=QJSEngine()
-    code=(ROOT/'qml/game/WorldAtmosphere.js').read_text().replace('.pragma library','')
+    code=(ROOT/'qml/components/engine/WorldAtmosphere.js').read_text().replace('.pragma library','')
     value=engine.evaluate(code)
     assert not value.isError(),value.toString()
     def js(expression):
@@ -66,7 +66,7 @@ def main():
     cascade=environment_anchors(wx,wz,height)
     assert any(row.get('kind')=='WATERFALL' for row in cascade)
     assert len(cascade)<=8
-    fx=(ROOT/'qml/game/WorldFx.js').read_text().replace('.pragma library','')
+    fx=(ROOT/'qml/components/engine/WorldFx.js').read_text().replace('.pragma library','')
     value=engine.evaluate(fx)
     assert not value.isError(),value.toString()
     def particles(time):

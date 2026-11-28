@@ -1,4 +1,7 @@
+
+import "." as RuntimeTheme
 import QtQuick
+import "LiveEyesStatus.js" as EyesStatus
 import QtQuick.Controls
 
 Item {
@@ -14,12 +17,11 @@ Item {
     }
     property string bridgeState: "CONNECTED"
     property bool compactMode: true
-    property var snippetModel: null
-    property string activeSnippet: ""
+    readonly property Item vaultContainer: vaultFrame.contentItem
     property string chatSessionsJson: "[]"
     property string activeChatSession: ""
     property string cryptoStatusJson: "{}"
-    signal snippetChosen(string path)
+    property var cryptoSnapshot: null
     signal chatSessionChosen(string sessionId, string engine)
     signal cryptoAccountChosen(string pubkey)
 
@@ -36,7 +38,7 @@ Item {
         + "Lösenord stannar utanför chat, loggar och filer. Backup, verifiering "
         + "och rollback hanteras inom den aktuella uppgiften."
 
-    property color frameBorder: "#4a4a4a"
+    property color frameBorder: RuntimeTheme.GGTheme.edge
     property int frameRadius: 4
 
     readonly property var wallet: {
@@ -80,23 +82,36 @@ Item {
         return []
     }
 
+    readonly property real limitPercent: {
+        var value = root.wallet.limit_percent
+        if (value === undefined && root.engineTarget === "GROK_TUI")
+            value = root.wallet.weekly_percent
+        // Older backend payloads may carry the Codex percentage only as a
+        // label. Grok's live_tokens is a token count, never a percentage.
+        if (value === undefined && root.engineTarget === "GPT_TUI"
+                && /^\d+(?:\.\d+)?%$/.test(String(root.wallet.live_label || "")))
+            value = Number(String(root.wallet.live_label).slice(0, -1))
+        return typeof value === "number" && isFinite(value) && value >= 0 && value <= 100 ? value : NaN
+    }
+    readonly property bool limitKnown: isFinite(root.limitPercent)
+
     readonly property var crypto: {
         var empty = {
-            "legend": "TESTNET",
+            "legend": "",
             "signer": false,
             "accounts": [],
             "holdings": [],
             "wallet": {}
         }
         try {
-            var parsed = JSON.parse(root.cryptoStatusJson || "{}")
-            if (!parsed || typeof parsed !== "object")
+            var parsed = root.cryptoSnapshot || JSON.parse(root.cryptoStatusJson || "{}")
+            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
                 return empty
-            if (!parsed.holdings)
-                parsed.holdings = []
-            if (!parsed.wallet)
-                parsed.wallet = {}
-            return parsed
+            return Object.assign({}, parsed, {
+                holdings: Array.isArray(parsed.holdings) ? parsed.holdings : [],
+                accounts: Array.isArray(parsed.accounts) ? parsed.accounts : [],
+                wallet: parsed.wallet || ({})
+            })
         } catch (err) {
             return empty
         }
@@ -112,12 +127,13 @@ Item {
         anchors.top: parent.top
         spacing: 10
 
-        GgFrame {
+        GgFrame { property string uiColorScope: "ui.widget.TelemetryRail.GgFrame.1";
+            objectName: "modelUsageFrame"
             width: parent.width
             leftLegend: "MODEL"
             rightLegend: root.modelState
             busy: root.modelState === "BUSY"
-            backgroundColor: "#161616"
+            backgroundColor: RuntimeTheme.GGTheme.panel
             borderColor: root.frameBorder
             radius: root.frameRadius
             compact: true
@@ -126,7 +142,7 @@ Item {
                 width: parent.width
                 spacing: 4
 
-                Text {
+                GGText { colorKey: "ui.TelemetryRail.1";
                     width: parent.width
                     text: (
                         root.engineTarget === "GPT_TUI" ? "GPTUI" :
@@ -140,7 +156,7 @@ Item {
                     )
                         + " · "
                         + root.modelState
-                    color: "#c8cdd4"
+                    color: RuntimeTheme.GGTheme.text
                     wrapMode: Text.WordWrap
                     font.pixelSize: 12
                 }
@@ -151,135 +167,95 @@ Item {
                     visible: root.engineTarget === "GROK_TUI" || root.engineTarget === "GPT_TUI"
                     objectName: "grokWallet"
 
-                    Text {
+                    GGText { colorKey: "ui.TelemetryRail.2";
+                        objectName: "liveEyesTelemetry"
                         width: parent.width
                         visible: root.eyes.state !== "off"
                         wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
                         font.pixelSize: 11
-                        color: root.eyes.state === "live" && root.eyes.frame_age_ms <= 2000 ? "#9ed5a4" : "#e4c06a"
-                        text: {
-                            if (root.eyes.state === "live") {
-                                var delivered = root.eyes.last_delivered_age_ms
-                                return "ÖGON · " + (root.eyes.received_fps || 0) + " fps\n"
-                                    + (delivered === null || delivered === undefined
-                                       ? "Ingen bild hämtad av AI ännu"
-                                       : "Bild hämtad " + Math.round(delivered / 1000) + " s sedan")
-                                    + "\nRAM " + ((root.eyes.buffer_bytes || 0) / 1048576).toFixed(1) + " MiB"
-                            }
-                            return "ÖGON · " + (root.eyes.reason || "Väntar på skärmdelning")
-                        }
+                        color: EyesStatus.fresh(root.eyes) ? "#9ed5a4" : "#e4c06a"
+                        text: EyesStatus.details(root.eyes)
                     }
 
-                    Text {
+                    GGText { colorKey: "ui.TelemetryRail.3";
                         width: parent.width
                         text: "WALLET"
-                        color: "#a8b0b8"
+                        color: RuntimeTheme.GGTheme.muted
                         font.family: "monospace"
                         font.pixelSize: 12
                     }
-                    Text {
+                    GGText { colorKey: "ui.TelemetryRail.4";
                         width: parent.width
                         text: "CTX  " + root.wallet.context_label
-                        color: "#d8dee9"
+                        color: RuntimeTheme.GGTheme.text
                         font.family: "monospace"
                         font.pixelSize: 12
                     }
-                    Text {
+                    GGText { colorKey: "ui.TelemetryRail.5";
                         width: parent.width
                         text: "ALL  " + root.wallet.session_total_label
-                        color: "#d8dee9"
+                        color: RuntimeTheme.GGTheme.text
                         font.family: "monospace"
                         font.pixelSize: 12
                     }
-                    Text {
+                    GGText { colorKey: "ui.TelemetryRail.6";
                         width: parent.width
                         text: "TURN " + root.wallet.turn_label
-                        color: "#c8cdd4"
+                        color: RuntimeTheme.GGTheme.text
                         font.family: "monospace"
                         font.pixelSize: 12
                     }
-                    Text {
+                    GGText { colorKey: "ui.TelemetryRail.7";
+                        objectName: "modelLimitLabel"
                         width: parent.width
-                        text: "LIVE " + root.wallet.live_label
-                        color: root.wallet.live_tokens > 0 ? "#c8a97e" : "#c8cdd4"
+                        text: "LIMIT " + (root.limitKnown ? Math.round(root.limitPercent) + "%" : "—")
+                        color: root.limitKnown && root.limitPercent > 0 ? RuntimeTheme.GGTheme.accent : RuntimeTheme.GGTheme.text
                         font.family: "monospace"
                         font.pixelSize: 12
                     }
                     Rectangle {
+                        objectName: "modelLimitTrack"
                         width: parent.width
                         height: 6
-                        color: "#2a2a2a"
+                        color: RuntimeTheme.GGTheme.hover
                         radius: 1
 
-                        Rectangle {
+                        Rectangle { GGColorTarget { colorKey: "ui.fill.TelemetryRail.1"; percentageCapable: true; fraction: root.limitKnown ? root.limitPercent / 100 : NaN }
+                            objectName: "modelLimitFill"
                             height: parent.height
-                            width: parent.width * Math.max(
-                                0,
-                                Math.min(1, Number(root.wallet.live_tokens || 0) / 100)
-                            )
-                            color: "#c8a97e"
+                            width: parent.width * (root.limitKnown ? root.limitPercent / 100 : 0)
+                            color: RuntimeTheme.GGTheme.accent
                             radius: 1
                         }
                     }
-                    Text {
+                    GGText { colorKey: "ui.TelemetryRail.8";
+                        objectName: "modelLimitReset"
                         width: parent.width
-                        text: "LIVE RESET  " + (root.wallet.live_reset_label || "—")
-                        color: "#8b949e"
+                        text: "RESET " + (root.wallet.limit_reset_label || root.wallet.live_reset_label || "—")
+                        wrapMode: Text.WordWrap
+                        color: RuntimeTheme.GGTheme.dim
                         font.family: "monospace"
                         font.pixelSize: 11
-                    }
-                    Text {
-                        width: parent.width
-                        text: "WEEK "
-                            + (
-                                root.wallet.weekly_percent === null
-                                || root.wallet.weekly_percent === undefined
-                                    ? "—"
-                                    : (Number(root.wallet.weekly_percent) + "%")
-                            )
-                        color: "#c8cdd4"
-                        font.family: "monospace"
-                        font.pixelSize: 12
-                    }
-                    Rectangle {
-                        width: parent.width
-                        height: 6
-                        color: "#2a2a2a"
-                        radius: 1
-
-                        Rectangle {
-                            height: parent.height
-                            width: parent.width * Math.max(
-                                0,
-                                Math.min(
-                                    1,
-                                    (root.wallet.weekly_percent === null
-                                        ? 0
-                                        : root.wallet.weekly_percent) / 100
-                                )
-                            )
-                            color: "#8db89a"
-                            radius: 1
-                        }
                     }
                 }
             }
         }
 
-        GgFrame {
+        GgFrame { property string uiColorScope: "ui.widget.TelemetryRail.GgFrame.2";
             width: parent.width
             leftLegend: "BRIDGE"
             rightLegend: root.bridgeState
             busy: root.bridgeState === "BUSY"
-            backgroundColor: "#161616"
+            backgroundColor: RuntimeTheme.GGTheme.panel
             borderColor: root.frameBorder
             radius: root.frameRadius
             compact: true
 
-            Text {
+            GGText { colorKey: "ui.TelemetryRail.10";
                 width: parent.width
                 text: "CHAT → MODEL\nCONNECTED\nLOGIN / 2FA VIA WEB"
-                color: "#c8cdd4"
+                color: RuntimeTheme.GGTheme.text
                 wrapMode: Text.WordWrap
                 font.family: "monospace"
                 font.pixelSize: 12
@@ -287,9 +263,9 @@ Item {
         }
     }
 
-    GgFrame {
-        id: snippetFrame
-        objectName: "telemetrySnippetList"
+    GgFrame { property string uiColorScope: "ui.widget.TelemetryRail.GgFrame.3";
+        id: vaultFrame
+        objectName: "telemetryDataVault"
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: topStack.bottom
@@ -300,74 +276,30 @@ Item {
                 (root.height - topStack.height - 20) * 2 / 5
             )
         )
-        leftLegend: "SNIPPETS"
-        rightLegend: "SITE"
-        backgroundColor: "#161616"
+        leftLegend: "DATAVALV"
+        backgroundColor: RuntimeTheme.GGTheme.panel
         borderColor: root.frameBorder
         radius: root.frameRadius
         compact: true
 
-        Flickable {
-            id: snippetFlick
-            width: parent.width
-            height: Math.max(72, snippetFrame.height - 28)
-            clip: true
-            boundsBehavior: Flickable.StopAtBounds
-            flickableDirection: Flickable.VerticalFlick
-            contentWidth: width
-            contentHeight: snippetColumn.height
-            interactive: contentHeight > height
-
-            Column {
-                id: snippetColumn
-                width: snippetFlick.width
-                spacing: 6
-
-                Repeater {
-                    model: root.snippetModel
-
-                    delegate: Text {
-                        required property string path
-                        width: snippetColumn.width
-                        text: path
-                        color: path === root.activeSnippet
-                            ? "#d8dee9"
-                            : "#8b949e"
-                        font.family: "monospace"
-                        font.pixelSize: 12
-                        font.bold: path === root.activeSnippet
-                        wrapMode: Text.NoWrap
-                        elide: Text.ElideMiddle
-
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: root.snippetChosen(path)
-                        }
-                    }
-                }
-            }
-
-            ScrollBar.vertical: GgScrollBar {}
-        }
     }
 
-    GgFrame {
+    GgFrame { property string uiColorScope: "ui.widget.TelemetryRail.GgFrame.5";
         id: chatFrame
         objectName: "telemetryChatList"
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.top: snippetFrame.bottom
+        anchors.top: vaultFrame.bottom
         anchors.topMargin: 10
         height: Math.max(
             56,
             Math.round(
-                (root.height - snippetFrame.y - snippetFrame.height - 10) / 2
+                (root.height - vaultFrame.y - vaultFrame.height - 10) / 2
             )
         )
         leftLegend: "CHATS"
         rightLegend: "MEMORY"
-        backgroundColor: "#161616"
+        backgroundColor: RuntimeTheme.GGTheme.panel
         borderColor: root.frameBorder
         radius: root.frameRadius
         compact: true
@@ -388,11 +320,11 @@ Item {
                 width: chatFlick.width
                 spacing: 6
 
-                Text {
+                GGText { colorKey: "ui.TelemetryRail.12";
                     width: chatColumn.width
                     visible: root.chatSessions.length === 0
                     text: "NO DESKTOP CHATS"
-                    color: "#a8b0b8"
+                    color: RuntimeTheme.GGTheme.muted
                     font.family: "monospace"
                     font.pixelSize: 12
                 }
@@ -406,12 +338,12 @@ Item {
                         height: 18
                         color: chatMouse.containsMouse ? "#242424" : "transparent"
 
-                        Text {
+                        GGText { colorKey: "ui.TelemetryRail.13";
                             anchors.fill: parent
                             text: String(modelData.label || "")
                             color: String(modelData.session_id) === root.activeChatSession
-                                ? "#d8dee9"
-                                : "#8b949e"
+                                ? RuntimeTheme.GGTheme.text
+                                : RuntimeTheme.GGTheme.dim
                             font.family: "monospace"
                             font.pixelSize: 12
                             font.bold: String(modelData.session_id) === root.activeChatSession
@@ -433,11 +365,11 @@ Item {
                 }
             }
 
-            ScrollBar.vertical: GgScrollBar {}
+            ScrollBar.vertical: GgScrollBar { property string uiColorScope: "ui.widget.TelemetryRail.GgScrollBar.6";}
         }
     }
 
-    GgFrame {
+    GgFrame { property string uiColorScope: "ui.widget.TelemetryRail.GgFrame.7";
         id: cryptoFrame
         objectName: "telemetryCryptoWallet"
         anchors.left: parent.left
@@ -446,8 +378,8 @@ Item {
         anchors.topMargin: 10
         anchors.bottom: parent.bottom
         leftLegend: "CRYPTO"
-        rightLegend: String(root.crypto.legend || "TESTNET")
-        backgroundColor: "#161616"
+        rightLegend: String(root.crypto.legend || "—")
+        backgroundColor: RuntimeTheme.GGTheme.panel
         borderColor: root.frameBorder
         radius: root.frameRadius
         compact: true
@@ -466,98 +398,137 @@ Item {
             Column {
                 id: cryptoColumn
                 width: cryptoFlick.width
-                spacing: 4
+                spacing: 8
+                readonly property var wallet: root.crypto.wallet || ({})
+                readonly property bool connected: String(wallet.pubkey || "").length > 12
+                readonly property bool observe: ["MAINNET", "OBSERVE"].indexOf(String(root.crypto.legend || "")) >= 0
+                    || String(wallet.network || "").toLowerCase() === "mainnet"
 
-                Text {
+                GGText { colorKey: "ui.TelemetryRail.14";
                     width: parent.width
-                    visible: (root.crypto.accounts || []).length === 0
-                    text: {
-                        var w = root.crypto.wallet || {}
-                        if (!w.pubkey)
-                            return "DISCONNECTED"
-                        var key = String(w.pubkey)
-                        if (key.length > 12)
-                            return key.slice(0, 4) + "…" + key.slice(-4)
-                        return key
+                    text: cryptoColumn.observe ? "MAINNET · READ ONLY"
+                        : ["LOCALNET", "TESTNET"].indexOf(String(root.crypto.legend || "")) >= 0 ? "PAPER / LAB"
+                        : "NÄTVERK OKÄNT"
+                    color: RuntimeTheme.GGTheme.bright
+                    font.family: "monospace"; font.pixelSize: 10
+                    elide: Text.ElideRight
+                }
+                Rectangle {
+                    width: parent.width; height: railBalance.height + 18
+                    color: RuntimeTheme.GGTheme.panel; radius: 3; border.color: RuntimeTheme.GGTheme.edge
+                    Column {
+                        id: railBalance
+                        x: 8; y: 9; width: parent.width - 16; spacing: 4
+                        GGText { colorKey: "ui.TelemetryRail.15";
+                            width: parent.width
+                            text: cryptoColumn.connected
+                                ? String(cryptoColumn.wallet.pubkey).slice(0, 4) + "…" + String(cryptoColumn.wallet.pubkey).slice(-4)
+                                : "INGET KONTO"
+                            color: cryptoColumn.connected ? RuntimeTheme.GGTheme.bright : RuntimeTheme.GGTheme.muted
+                            font.family: "monospace"; font.pixelSize: 11; font.bold: true
+                            elide: Text.ElideMiddle; textFormat: Text.PlainText
+                        }
+                        GGText { colorKey: "ui.TelemetryRail.16";
+                            objectName: "cryptoRailBalance"
+                            width: parent.width; visible: cryptoColumn.connected
+                            text: String(cryptoColumn.wallet.balance_sol === undefined || cryptoColumn.wallet.balance_sol === null
+                                ? "—" : cryptoColumn.wallet.balance_sol) + " SOL"
+                            color: RuntimeTheme.GGTheme.text
+                            font.family: "monospace"; font.pixelSize: 11
+                            elide: Text.ElideRight; textFormat: Text.PlainText
+                        }
                     }
-                    color: (root.crypto.wallet && root.crypto.wallet.pubkey)
-                        ? "#8db89a"
-                        : "#6a6a6a"
-                    font.family: "monospace"
-                    font.pixelSize: 12
-                    wrapMode: Text.NoWrap
-                    elide: Text.ElideMiddle
                 }
 
                 Repeater {
                     model: root.crypto.accounts || []
-                    delegate: Text {
+                    delegate: CryptoButton { property string uiColorScope: "ui.control.TelemetryRail.1";
+                        id: accountButton
                         required property var modelData
-                        width: cryptoColumn.width
-                        text: String(modelData.short || "")
-                        color: modelData.active ? "#8db89a" : "#8b949e"
-                        font.family: "monospace"
-                        font.pixelSize: 12
+                        width: cryptoColumn.width; height: 26
+                        enabled: String((root.crypto.ui_operation || {}).state || "") !== "running"
+                        hoverEnabled: true; activeFocusOnTab: true
+                        Accessible.name: "Välj kryptokonto " + String(modelData.short || "")
+                        tip: String(modelData.pubkey || "")
+                        text: (modelData.active ? "● " : "  ") + String(modelData.short || "Konto")
+                        color: modelData.active ? RuntimeTheme.GGTheme.bright : RuntimeTheme.GGTheme.muted
+                        checked: Boolean(modelData.active)
+                        font.family: "monospace"; font.pixelSize: 10
                         font.bold: Boolean(modelData.active)
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                var key = String(modelData.pubkey || "")
-                                if (key)
-                                    root.cryptoAccountChosen(key)
-                            }
+                        horizontalAlignment: Text.AlignLeft
+                        onClicked: {
+                            var key = String(modelData.pubkey || "")
+                            if (key && !modelData.active) root.cryptoAccountChosen(key)
                         }
                     }
                 }
 
-                Text {
+                GGText { colorKey: "ui.TelemetryRail.17";
                     width: parent.width
-                    text: String((root.crypto.lab && root.crypto.lab.label) || "LAB OFF")
-                    color: (root.crypto.lab && root.crypto.lab.running)
-                        ? "#8db89a"
-                        : "#8b949e"
-                    font.family: "monospace"
-                    font.pixelSize: 12
+                    text: String((root.crypto.lab && root.crypto.lab.label) || "LAB · OKÄND")
+                    color: (root.crypto.lab && root.crypto.lab.healthy) ? RuntimeTheme.GGTheme.positive : RuntimeTheme.GGTheme.muted
+                    font.family: "monospace"; font.pixelSize: 10
+                    elide: Text.ElideRight; textFormat: Text.PlainText
                 }
-
-                Text {
+                GGText { colorKey: "ui.TelemetryRail.18";
+                    objectName: "cryptoRailPumpState"
                     width: parent.width
-                    visible: root.crypto.holdings.length === 0
-                    text: "NO TOKENS"
-                    color: "#a8b0b8"
-                    font.family: "monospace"
-                    font.pixelSize: 12
+                    readonly property var pump: root.crypto.pump || ({})
+                    visible: String(pump.mint || "").length > 0
+                    text: "PUMP · " + String(pump.state || "idle").toUpperCase()
+                        + (pump.stale === true ? " · STALE" : "") + "\nMAINNET · READ ONLY"
+                    color: pump.error ? RuntimeTheme.GGTheme.negative : RuntimeTheme.GGTheme.text
+                    font.family: "monospace"; font.pixelSize: 10
+                    wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText
                 }
-
+                GGText { colorKey: "ui.TelemetryRail.19";
+                    objectName: "cryptoRailRpcStatus"
+                    width: parent.width
+                    visible: cryptoColumn.connected && (cryptoColumn.wallet.rpc_loading === true
+                        || cryptoColumn.wallet.rpc_stale === true || String(cryptoColumn.wallet.rpc_error || "").length > 0)
+                    text: cryptoColumn.wallet.rpc_loading ? "HÄMTAR SALDO…"
+                        : cryptoColumn.wallet.rpc_error ? "HÄMTNING MISSLYCKADES" : "SENAST HÄMTADE SALDO"
+                    color: RuntimeTheme.GGTheme.accent
+                    font.family: "monospace"; font.pixelSize: 10; wrapMode: Text.WordWrap
+                }
+                Rectangle { width: parent.width; height: 1; color: RuntimeTheme.GGTheme.edge }
+                GGText { colorKey: "ui.TelemetryRail.20";
+                    width: parent.width
+                    text: "TILLGÅNGAR · " + root.crypto.holdings.length
+                    color: RuntimeTheme.GGTheme.muted
+                    font.family: "monospace"; font.pixelSize: 10
+                }
+                GGText { colorKey: "ui.TelemetryRail.21";
+                    width: parent.width; visible: root.crypto.holdings.length === 0
+                    text: !cryptoColumn.connected ? "Anslut en plånbok"
+                        : root.crypto.refreshing || cryptoColumn.wallet.rpc_loading ? "Hämtar tillgångar…"
+                        : cryptoColumn.wallet.rpc_error ? "Tillgångar ej tillgängliga" : "Inga tillgångar"
+                    color: RuntimeTheme.GGTheme.muted
+                    font.family: "monospace"; font.pixelSize: 11; wrapMode: Text.WordWrap
+                }
                 Repeater {
                     model: root.crypto.holdings
-
-                    delegate: Column {
+                    delegate: Item {
                         required property var modelData
-                        width: cryptoColumn.width
-                        spacing: 0
-
-                        Text {
+                        width: cryptoColumn.width; height: 34
+                        GGText { colorKey: "ui.TelemetryRail.22";
                             width: parent.width
-                            text: String(modelData.symbol || "")
-                            color: "#c8cdd4"
-                            font.family: "monospace"
-                            font.pixelSize: 12
+                            text: String(modelData.symbol || "TOKEN")
+                            color: RuntimeTheme.GGTheme.text
+                            font.family: "monospace"; font.pixelSize: 10; font.bold: true
+                            elide: Text.ElideRight; textFormat: Text.PlainText
                         }
-                        Text {
-                            width: parent.width
-                            text: String(modelData.display || "")
-                            color: "#d8dee9"
-                            font.family: "monospace"
-                            font.pixelSize: 12
-                            wrapMode: Text.WrapAnywhere
+                        GGText { colorKey: "ui.TelemetryRail.23";
+                            y: 16; width: parent.width
+                            text: String(modelData.display === undefined || modelData.display === null ? "—" : modelData.display)
+                            color: RuntimeTheme.GGTheme.bright
+                            font.family: "monospace"; font.pixelSize: 11
+                            elide: Text.ElideRight; textFormat: Text.PlainText
                         }
                     }
                 }
             }
-
-            ScrollBar.vertical: GgScrollBar {}
+            ScrollBar.vertical: GgScrollBar { property string uiColorScope: "ui.widget.TelemetryRail.GgScrollBar.9";}
         }
     }
 }

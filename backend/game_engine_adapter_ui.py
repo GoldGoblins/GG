@@ -1,5 +1,8 @@
 """Qt-facing owner of the full native GgEngine UI, isolated from the game process."""
 from __future__ import annotations
+from backend.platform_support import native_directory, native_library_name
+
+from backend.platform_files import sync_directory
 import hashlib,json,os,sys,tempfile,time
 from pathlib import Path
 from backend.game_engine_adapter_transport import BoundedWorker
@@ -7,12 +10,12 @@ from backend.game_engine_adapter_addon_sources import addon_sources,wire_source
 from backend.game_engine_adapter_addon_state import load_enabled,save_enabled
 from backend.game_engine_legacy import schema_matches
 PROJECT=Path(__file__).resolve().parents[1]
-NATIVE=PROJECT/'backend/native/linux-x86_64'
+NATIVE=native_directory(PROJECT)
 MAX_MESSAGE=16*1024*1024
 
 def available():
     try:
-        binary=NATIVE/'libgg_engine_ui.so';manifest=json.loads((NATIVE/'engine-ui-build.json').read_text())
+        binary=NATIVE/native_library_name('gg_engine_ui');manifest=json.loads((NATIVE/'engine-ui-build.json').read_text())
         d=hashlib.sha256();source=PROJECT/'native/engine-ui'
         for p in sorted(source.rglob('*')):
             if p.is_file() and p.suffix in ('.rs','.c','.h','.toml','.lock','.tsv'):
@@ -24,7 +27,7 @@ class GgEngineUI(BoundedWorker):
     def __init__(self,*,clock=None):
         if not available():raise RuntimeError('Verified GgEngine UI build unavailable')
         env=os.environ.copy();env['PYTHONDONTWRITEBYTECODE']='1'
-        self._start_worker([sys.executable,'-B',str(PROJECT/'backend/game_engine_adapter_worker.py'),str(NATIVE/'libgg_engine_ui.so')],env)
+        self._start_worker([sys.executable,'-B',str(PROJECT/'backend/game_engine_adapter_worker.py'),str(NATIVE/native_library_name('gg_engine_ui'))],env)
         self.memory_bytes=0;self.rows=[];self.warnings=[];self.errors=[];self.closed=False
         self._size=(1280.,720.);self.loaded=[];self.core_files=[];self.saved_root=None;self.held_saves=set();self._saved_stage=None;self.saved_bindings={};self._macros_generation=None
         self.character_saved_root=None
@@ -311,9 +314,7 @@ class GgEngineUI(BoundedWorker):
             temporary=Path(f.name);f.write(source);f.flush();os.fsync(f.fileno())
         try:
             os.replace(temporary,path)
-            directory=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY)
-            try:os.fsync(directory)
-            finally:os.close(directory)
+            sync_directory(path.parent)
         finally:temporary.unlink(missing_ok=True)
     def close(self):
         if self.closed:return

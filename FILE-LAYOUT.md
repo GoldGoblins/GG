@@ -13,7 +13,7 @@ size and integrity check.
 | `qml/` | Interface and application resources |
 | `native/` | Engine libraries and build sources |
 | `knowledge/web-gpts/` | All seven GG GPT source packages |
-| `skills/` | Blender workflow, live eyes, visible web and SELFDEV |
+| `skills/` | Blender workflow, knowledge atlas, live eyes, visible web and SELFDEV |
 | `.agents/skills`, `.grok/skills` | Links to the canonical skills directory |
 | `support/` | Cognitive core, orchestrator, code gates and debug tools |
 | `config/`, `schemas/` | Defaults, dependency catalog and data contracts |
@@ -23,7 +23,7 @@ size and integrity check.
 
 ## Install and start
 
-The desktop targets Linux with X11 or Wayland/XWayland and Python 3.10 or
+The Linux target uses X11 or Wayland/XWayland and Python 3.10 or
 later. PySide6 provides Qt WebEngine and Qt Quick 3D; Linux display libraries
 must also be installed. Tested versions are recorded in the dependency catalog.
 
@@ -36,7 +36,7 @@ PYTHON="$PWD/.venv/bin/python" ./run-gg-ai-desktop.sh
 ```
 
 Install and sign in to Codex for GPT TUI or Grok Build for GROK TUI.
-`--prepare` exposes the four GG skills to the local client homes. Provider
+`--prepare` exposes the five GG skills to the local client homes. Provider
 settings and authentication are not distributed with GG. A standalone
 installation uses this directory as its default workspace; development
 checkouts retain their parent shared workspace.
@@ -64,6 +64,8 @@ the completed export. External links and credential patterns fail validation.
 It never recursively copies a user's home, state or CLI cache. Local game
 content stays in the authoring environment, outside the application export.
 Native format and physics test fixtures remain engine source dependencies.
+The desktop's required rendering helpers and neutral texture are distributed
+under `qml/components/engine/`, alongside the interface that imports them.
 
 After changing source files, run `python3 packaging/catalog.py write`.
 `SOURCE-MANIFEST.json` retains the original implementation contracts;
@@ -74,6 +76,9 @@ After changing source files, run `python3 packaging/catalog.py write`.
 Private state follows XDG directories under the current user's home. Source,
 knowledge and GG skills remain in this application directory. Sessions,
 authentication, private memory, databases and model weights are user data.
+On Windows, private desktop state defaults to
+`%LOCALAPPDATA%\GoldGoblins\gg-ai-desktop`; `GG_DESKTOP_STATE_ROOT` can override
+it. The earlier Windows `GG_DATA_HOME` setting remains supported.
 
 | Variable | Override |
 |---|---|

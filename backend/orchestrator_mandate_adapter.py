@@ -6,6 +6,7 @@ import importlib.util
 from pathlib import Path
 
 from backend.application_paths import SUPPORT_ROOT, WORKSPACE_ROOT
+from backend.bound_source_platform import prepare_bound_namespace, adapt_bound_sources
 from types import ModuleType
 from typing import Any
 
@@ -56,6 +57,7 @@ def _load_mandate_engine() -> ModuleType:
         )
 
     module = importlib.util.module_from_spec(spec)
+    prepare_bound_namespace(module.__dict__)
     spec.loader.exec_module(module)
 
     after = _sha256(path)
@@ -69,7 +71,7 @@ def _load_mandate_engine() -> ModuleType:
             "MAKE_APPROVAL_REQUEST_UNAVAILABLE"
         )
 
-    return module
+    return adapt_bound_sources(module)
 
 
 def _nonplan_result(decision_kind: str) -> dict[str, Any]:

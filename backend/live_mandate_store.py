@@ -1,4 +1,5 @@
 from __future__ import annotations
+from backend.platform_files import secure_open, NOFOLLOW, CLOEXEC, NONBLOCK, sync_directory
 
 import copy
 import hashlib
@@ -115,9 +116,9 @@ def _text(value: Any, label: str, maximum: int = 128) -> str:
 def _write_exclusive(path: Path, data: bytes) -> None:
     if path.exists() or path.is_symlink():
         raise LiveMandateStoreError("RECORD_EXISTS:" + path.name)
-    fd = os.open(
+    fd = secure_open(
         path,
-        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW,
         0o600,
     )
     with os.fdopen(fd, "wb") as handle:
@@ -212,7 +213,7 @@ class MandateStore:
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.objects.mkdir(exist_ok=True, mode=0o700)
         if not self.index.exists():
-            fd = os.open(self.index, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            fd = secure_open(self.index, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             os.close(fd)
 
     def _bucket(self, request_capture_sha256: str) -> Path:

@@ -1,7 +1,7 @@
 """Build the adapted upstream format readers with GG's isolated toolchain."""
 from pathlib import Path
 import argparse,hashlib,json,os,shutil,subprocess,tempfile
-from build_engine_ui import environment,TOOLS,ENGINE,PROJECT
+from build_engine_ui import environment,TOOLS,ENGINE,PROJECT,rust_tool,native_directory,native_library_name
 SOURCE=PROJECT/'native/engine-formats'
 TARGET=ENGINE/'engine-formats-build'
 def source_digest():
@@ -12,10 +12,10 @@ def source_digest():
     return digest.hexdigest()
 def run(args,**kwargs):
     env=environment();env['CARGO_TARGET_DIR']=str(TARGET)
-    return subprocess.run([str(TOOLS/'cargo/bin/cargo'),*args],cwd=SOURCE,env=env,check=True,**kwargs)
+    return subprocess.run([rust_tool('cargo'),*args],cwd=SOURCE,env=env,check=True,**kwargs)
 def build():
     run(['build','--release','--locked','-p','gg-engine-formats'])
-    binary=TARGET/'release/libgg_engine_formats.so';output=PROJECT/'backend/native/linux-x86_64';output.mkdir(parents=True,exist_ok=True)
+    binary=TARGET/'release'/native_library_name('gg_engine_formats');output=native_directory(PROJECT);output.mkdir(parents=True,exist_ok=True)
     receipt={'schema':'gg.engine-formats-build.v1','abi':1,'source_sha256':source_digest(),'binary_sha256':hashlib.sha256(binary.read_bytes()).hexdigest(),'binary_bytes':binary.stat().st_size}
     with tempfile.TemporaryDirectory(prefix='.gg-engine-formats-',dir=output) as directory:
         temporary=Path(directory);shutil.copy2(binary,temporary/binary.name)

@@ -1,6 +1,16 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from backend.platform_support import (
+    private_runtime_root,
+)
+
+
 import contextlib
 import hashlib
 import importlib
@@ -544,7 +554,6 @@ def _canonical_bytes(
     )
 
 
-
 def _parse_repair_model_stdout(
     payload: bytes,
 ) -> str:
@@ -872,9 +881,7 @@ def validate_response(
         )
     )
 
-    runtime = Path(
-        f"/run/user/{os.getuid()}"
-    ).resolve(strict=True)
+    runtime = private_runtime_root()
 
     if (
         not evidence.is_absolute()
@@ -932,9 +939,7 @@ def validate_response(
 def _read_request(
     path: Path,
 ) -> dict[str, Any]:
-    runtime = Path(
-        f"/run/user/{os.getuid()}"
-    ).resolve(strict=True)
+    runtime = private_runtime_root()
 
     if path.is_symlink() or not path.is_file():
         raise RepairModelError(

@@ -1,5 +1,7 @@
 """Local character selection and durable saves for the actual GG simulation."""
-import copy,fcntl,json,os,stat,tempfile,uuid
+from backend.platform_files import secure_open, NOFOLLOW, CLOEXEC, NONBLOCK, sync_directory
+import copy,json,os,stat,tempfile,uuid
+from backend.platform_support import file_locks as fcntl
 from pathlib import Path
 from PySide6.QtCore import QObject,Property,Signal,Slot,QTimer,QCoreApplication
 from backend import game_engine_mmo as mmo,game_engine_character_creation as appearance
@@ -17,9 +19,7 @@ def atomic(path,value):
     try:
         with os.fdopen(fd,'wb') as file:file.write(data);file.flush();os.fsync(file.fileno())
         os.replace(name,path)
-        directory=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY)
-        try:os.fsync(directory)
-        finally:os.close(directory)
+        sync_directory(path.parent)
     finally:
         if os.path.exists(name):os.unlink(name)
     return len(data)
@@ -115,7 +115,7 @@ class LocalCharacters(QObject):
         if self._session_lock is not None:return
         if self.root.is_symlink():raise ValueError('Karaktärsmappen får inte vara en symbolisk länk.')
         self.root.mkdir(parents=True,exist_ok=True,mode=0o700)
-        fd=os.open(self.root/'.session.lock',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
+        fd=secure_open(self.root/'.session.lock',os.O_RDWR|os.O_CREAT|NOFOLLOW|CLOEXEC,0o600)
         try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):raise ValueError('Ogiltig låsfil för karaktärerna.')
             try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)

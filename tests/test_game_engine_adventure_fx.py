@@ -15,7 +15,7 @@ from test_game_engine_world_trees import camera,settle
 
 def main():
     app=QGuiApplication.instance() or QGuiApplication([]);js=QJSEngine()
-    value=js.evaluate((ROOT/'qml/game/WorldFx.js').read_text().replace('.pragma library',''))
+    value=js.evaluate((ROOT/'qml/components/engine/WorldFx.js').read_text().replace('.pragma library',''))
     assert not value.isError(),value.toString()
     runtime=GameEngineRuntime()
     def rows(player,equipment):

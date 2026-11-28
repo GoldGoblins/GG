@@ -10,10 +10,12 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sys
 
 PROJECT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT))
 CATALOG_NAME = "FILE-CATALOG.json"
-SOURCE_SUFFIXES = {".py", ".qml", ".js", ".json", ".yaml", ".yml", ".toml", ".rs", ".c", ".cpp", ".h", ".hpp", ".wgsl", ".vert", ".frag", ".glsl", ".lock", ".md", ".txt", ".sh", ".qrc", ".pro", ".pri", ".cmake"}
+SOURCE_SUFFIXES = {".py", ".qml", ".js", ".json", ".yaml", ".yml", ".toml", ".rs", ".c", ".cpp", ".h", ".hpp", ".inl", ".natvis", ".wgsl", ".vert", ".frag", ".glsl", ".lock", ".md", ".txt", ".sh", ".qrc", ".pro", ".pri", ".cmake"}
 LINKS = {".agents/skills", ".grok/skills", "tools/skills/gg-live-eyes"}
 SECRET_PATTERNS = (
     re.compile(rb"\bgh[pousr]_[A-Za-z0-9]{25,}"),
@@ -27,7 +29,9 @@ def permitted(relative: str) -> bool:
     p = Path(relative)
     if p.is_absolute() or ".." in p.parts:
         return False
-    if any(part in {".git", "__pycache__", "target", "build", "dist", "node_modules", "sessions", "shared-memory", "backups", ".venv"} for part in p.parts):
+    if any(part in {".git", "__pycache__", "target", "build", "dist", "node_modules", "sessions", "shared-memory", "backups", ".venv", ".runtime"} for part in p.parts):
+        return False
+    if any(part.startswith('.venv-') for part in p.parts):
         return False
     if p.name in {"auth.json", "credentials.toml", ".gg-ai-desktop-live"} or relative == ".codex/config.toml" or p.name.startswith((".env", ".gg-live-aid-preflight.")):
         return False
@@ -37,24 +41,32 @@ def permitted(relative: str) -> bool:
 
 
 def selected_paths(project: Path = PROJECT) -> list[str]:
-    base = json.loads((project / "packaging/source-base.json").read_text())
+    base = json.loads((project / "packaging/source-base.json").read_text(encoding='utf-8'))
     selected = set(base["files"])
     # The native/build and UI directories retain their established structure.
-    for dirname in ("backend", "config", "schemas", "tests", "native", "qml/components", "packaging"):
+    for dirname in ("backend", "config", "schemas", "tests", "native", "qml/components", "packaging", "tools/world"):
         root = project / dirname
         for parent, dirs, names in os.walk(root):
             dirs[:] = [d for d in dirs if d not in {"target", "build", "dist", "__pycache__", ".git", "node_modules", "game", ".venv"}]
             for name in names:
                 p = Path(parent) / name
-                if p.suffix in SOURCE_SUFFIXES or name in {"Cargo.lock", "Cargo.toml", "CMakeLists.txt", "Containerfile", "LICENSE", "LICENSE-MIT", "LICENSE-APACHE"}:
+                if p.suffix in SOURCE_SUFFIXES or name in {"qmldir", "Cargo.lock", "Cargo.toml", "CMakeLists.txt", "Containerfile", "LICENSE", "LICENSE-MIT", "LICENSE-APACHE"}:
                     selected.add(p.relative_to(project).as_posix())
     for dirname in ("knowledge", "skills", "support"):
         for p in (project / dirname).rglob("*"):
             if p.is_file():
                 selected.add(p.relative_to(project).as_posix())
-    for name in ("AGENTS.md", "FILE-LAYOUT.md", "requirements.txt", "gg-setup", "gg-model", "tools/blender/gg_blender_reference.py"):
+    for name in ("AGENTS.md", "FILE-LAYOUT.md", "requirements.txt", "gg-setup", "gg-model", "gg-knowledge", "gg-laser", "gg-flow", "gg-local-testnet", "qml/assets/knowledge-cell.png", "tools/blender/gg_blender_reference.py", "tools/install_site_runtime.py", "tools/verify_site_runtime.py", "qml/components/engine/white.png", "setup-windows.cmd", "run-gg-ai-desktop.cmd", "WINDOWS-PORT.json"):
+        if name.endswith('.cmd') or name == 'WINDOWS-PORT.json':
+            if not (project / name).is_file():
+                continue
         selected.add(name)
     selected.update(LINKS)
+    selected.update(p.name for p in project.glob("gg-*.cmd") if p.is_file())
+    # Only the application's own built Windows ABIs may join a source export.
+    for name in ("gg_world", "gg_presentation", "gg_physics", "gg_engine_ui", "gg_engine_formats", "gg_engine_client", "gg_webview", "gg_app_audio"):
+        selected.update(p.relative_to(project).as_posix() for p in
+                        (project / "backend/native").glob("windows-*/" + name + ".dll") if p.is_file())
     return sorted(p for p in selected if p != CATALOG_NAME and permitted(p))
 
 
@@ -70,12 +82,17 @@ def category(relative: str) -> str:
 
 def make_catalog(project: Path = PROJECT) -> dict:
     records = []
+    declared_modes = {}
+    manifest_path = project / "SOURCE-MANIFEST.json"
+    if os.name == "nt" and manifest_path.is_file():
+        declared_modes = json.loads(manifest_path.read_text(encoding="utf-8")).get("file_modes", {})
     for relative in selected_paths(project):
         p = project / relative
         if relative in LINKS:
-            if not p.is_symlink() or not p.resolve().is_relative_to(project.resolve()):
+            is_link = p.is_symlink() or (os.name == 'nt' and p.is_junction())
+            if not is_link or not p.resolve().is_relative_to(project.resolve()):
                 raise ValueError("INVALID_APPLICATION_LINK: " + relative)
-            records.append({"path": relative, "category": category(relative), "kind": "symlink", "target": os.readlink(p)})
+            records.append({"path": relative, "category": category(relative), "kind": "symlink", "target": os.path.relpath(p.resolve(), p.parent).replace(os.sep, '/')})
             continue
         if not p.is_file() or p.is_symlink() or not p.resolve().is_relative_to(project.resolve()):
             raise ValueError("SOURCE_FILE_MISSING_OR_EXTERNAL: " + relative)
@@ -83,18 +100,19 @@ def make_catalog(project: Path = PROJECT) -> dict:
         # Report locations only: matching credential values never leave this process.
         if any(pattern.search(data) for pattern in SECRET_PATTERNS):
             raise ValueError("CREDENTIAL_PATTERN_IN_SOURCE: " + relative)
-        records.append({"path": relative, "category": category(relative), "kind": "file", "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), "mode": oct(p.stat().st_mode & 0o777)})
+        mode = oct(int(declared_modes.get(relative, "0644"), 8)) if os.name == "nt" else oct(p.stat().st_mode & 0o777)
+        records.append({"path": relative, "category": category(relative), "kind": "file", "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), "mode": mode})
     return {"schema": "gg.ai-desktop.file-catalog.v1", "application": "GG AI DESKTOP", "source_root": ".", "dependency_catalog": "config/dependencies.json", "categories": dict(sorted(collections.Counter(r["category"] for r in records).items())), "files": records}
 
 
 def write_catalog(project: Path = PROJECT) -> dict:
     catalog = make_catalog(project)
-    (project / CATALOG_NAME).write_text(json.dumps(catalog, ensure_ascii=False, indent=2) + "\n")
+    (project / CATALOG_NAME).write_text(json.dumps(catalog, ensure_ascii=False, indent=2) + "\n", encoding='utf-8', newline='\n')
     return catalog
 
 
 def verify_catalog(project: Path = PROJECT) -> dict:
-    saved = json.loads((project / CATALOG_NAME).read_text())
+    saved = json.loads((project / CATALOG_NAME).read_text(encoding='utf-8'))
     actual = make_catalog(project)
     if saved != actual:
         raise ValueError("FILE_CATALOG_STALE: regenerate after source changes")
@@ -110,12 +128,18 @@ def export_sources(destination: Path, project: Path = PROJECT) -> dict:
     catalog = verify_catalog(project)
     destination.mkdir(parents=True)
     for row in catalog["files"]:
+        if row['kind'] == 'symlink':
+            continue
         target = destination / row["path"]
         target.parent.mkdir(parents=True, exist_ok=True)
-        if row["kind"] == "symlink":
-            target.symlink_to(row["target"], target_is_directory=True)
-        else:
-            shutil.copy2(project / row["path"], target)
+        shutil.copy2(project / row["path"], target)
+        if os.name != "nt":
+            target.chmod(int(row["mode"], 8))
+    from backend.application_paths import expose_directory
+    for row in catalog['files']:
+        if row['kind'] == 'symlink':
+            target = destination / row['path']
+            expose_directory(target, (target.parent / row['target']).resolve())
     shutil.copy2(project / CATALOG_NAME, destination / CATALOG_NAME)
     verify_catalog(destination)
     return catalog

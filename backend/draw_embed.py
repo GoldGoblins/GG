@@ -18,6 +18,9 @@ HOLE_NAME = "workspaceDrawHole"
 
 
 def _window_xids(pids: set[int], tokens: tuple[str, ...]) -> list[int]:
+    if os.name == "nt":
+        from backend.windows_windows import window_ids
+        return window_ids(pids, tokens)
     if not XPROP.is_file() or not pids:
         return []
     try:
@@ -96,7 +99,7 @@ class DrawEmbed(QObject):
             return True
         self.stop()
         env = os.environ.copy()
-        env["QT_QPA_PLATFORM"] = "xcb"
+        env["QT_QPA_PLATFORM"] = "windows" if os.name == "nt" else "xcb"
         try:
             self._proc = subprocess.Popen(
                 [path],

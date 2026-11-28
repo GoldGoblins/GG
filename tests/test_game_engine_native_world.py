@@ -15,6 +15,7 @@ os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 os.environ['GG_GAME_WORLD_NATIVE']='required'
 PROJECT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(PROJECT))
 from backend import game_engine_native_world as core
+from backend.platform_support import native_directory, native_library_name
 from backend.game_engine_streaming import SpatialResidencyCache,StreamWindow
 from backend.game_engine_world_trees import sector_in_range
 
@@ -26,7 +27,7 @@ def camera(x=0,y=0,z=0,heading=0,pitch=0,far=1000):
 class NativeWorldTests(unittest.TestCase):
     def test_real_build_and_executable(self):
         self.assertEqual(core.status()['backend'],'CPP')
-        binary=PROJECT/'backend/native/linux-x86_64/gg_world_probe'
+        binary=native_directory(PROJECT)/('gg_world_probe.exe' if os.name=='nt' else 'gg_world_probe')
         result=subprocess.run([str(binary)],check=True,capture_output=True,text=True,timeout=10)
         self.assertEqual(json.loads(result.stdout)['status'],'PASS')
 
@@ -167,14 +168,20 @@ class NativeWorldTests(unittest.TestCase):
         self.assertGreater(host._scene_driver.culling_batches,0)
         self.assertTrue(node.property('nativeVisible'))
         trees=host.gameEngineWorldTrees();self.assertEqual(trees.measurements()['selection_backend'],'CPP')
-        host.gameEngineSetView(raw);self.assertTrue(trees.wanted)
+        host.gameEngineSetView(raw)
+        if trees.assets_available:self.assertTrue(trees.wanted)
+        else:
+            self.assertEqual(trees.wanted,{})
+            self.assertEqual(trees.measurements()['map_trees'],0)
         trees.timer.stop();trees.expiry_timer.stop()
 
     def test_release_core_loads_after_relocation(self):
         import tempfile,shutil
         with tempfile.TemporaryDirectory(prefix='gg-native-relocation-') as tmp:
             root=Path(tmp)
-            for name in ('backend/game_engine_native_world.py','backend/native/linux-x86_64/libgg_world.so','backend/native/linux-x86_64/build.json','native/world/gg_world.h','native/world/gg_world.cpp'):
+            native=native_directory(PROJECT).relative_to(PROJECT).as_posix()
+            for name in ('backend/game_engine_native_world.py','backend/platform_support.py','backend/application_paths.py',
+                         native+'/'+native_library_name('gg_world'),native+'/build.json','native/world/gg_world.h','native/world/gg_world.cpp'):
                 target=root/name;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(PROJECT/name,target)
             code="import sys;sys.path.insert(0,sys.argv[1]);from backend.game_engine_native_world import status,window_at;assert status()['backend']=='CPP';assert window_at(-.01,0,88,64)[0]==-1;print('RELOCATED_CORE=PASS')"
             result=subprocess.run([sys.executable,'-I','-c',code,str(root)],env=os.environ,check=True,capture_output=True,text=True,timeout=10)

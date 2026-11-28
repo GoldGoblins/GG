@@ -9,6 +9,26 @@ the existing Limited Write proposal boundary.
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from backend.platform_files import (
+    NOFOLLOW,
+    mode_matches,
+    owned_by_current_user,
+    secure_open,
+    set_private_mode,
+)
+from backend.platform_support import (
+    executable_path,
+    host_environment,
+    private_runtime_root,
+    workspace_root,
+)
+
+
 import hashlib
 import json
 import os
@@ -19,15 +39,15 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-import autonomy_contract as contract
-import autonomy_cognitive_adapter as cognition
-import autonomy_candidate_runner as candidate_runner
-import safe_tool_contract
-import write_contract
+from backend import autonomy_contract as contract
+from backend import autonomy_cognitive_adapter as cognition
+from backend import autonomy_candidate_runner as candidate_runner
+from backend import safe_tool_contract
+from backend import write_contract
 
 PROJECT = Path(__file__).resolve().parents[1]
-REPO = PROJECT.parents[1]
-RUNTIME = Path(f"/run/user/{os.getuid()}")
+REPO = workspace_root()
+RUNTIME = private_runtime_root()
 
 SAFE_TOOL_RUNNER = PROJECT / "backend/safe_tool_runner.py"
 AUTONOMY_MODEL_RUNNER = PROJECT / "backend/autonomy_model_runner.py"
@@ -40,14 +60,14 @@ TARGET_REPO_RELATIVE = (
 MAX_PROCESS_OUTPUT = 65536
 PROCESS_TIMEOUT = 900
 
-_GIT_ENV = {
+_GIT_ENV = host_environment({
     "LC_ALL": "C",
     "PATH": "/usr/bin:/bin",
     "PYTHONDONTWRITEBYTECODE": "1",
     "GIT_OPTIONAL_LOCKS": "0",
     "GIT_TERMINAL_PROMPT": "0",
     "GIT_NO_REPLACE_OBJECTS": "1",
-}
+})
 
 
 class AutonomyControllerError(RuntimeError):
@@ -74,9 +94,9 @@ def _canonical(value: Any) -> bytes:
 def _write_exclusive(path: Path, data: bytes, mode: int = 0o600) -> None:
     if path.exists() or path.is_symlink():
         raise AutonomyControllerError("EVIDENCE_EXISTS:" + path.name)
-    fd = os.open(
+    fd = secure_open(
         path,
-        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW,
         mode,
     )
     with os.fdopen(fd, "wb") as handle:
@@ -117,7 +137,7 @@ def _task_root(raw: str | Path, task_id: str | None = None) -> Path:
         if path.name != expected:
             raise AutonomyControllerError("TASK_ROOT_TASK_BINDING_MISMATCH")
     info = path.stat()
-    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+    if not owned_by_current_user(path) or not mode_matches(path, 0o700):
         raise AutonomyControllerError("TASK_ROOT_OWNER_MODE_INVALID")
     return resolved
 
@@ -150,7 +170,7 @@ def _run(
 
 def _git(*args: str) -> subprocess.CompletedProcess[bytes]:
     return _run(
-        ["/usr/bin/git", "-C", str(REPO), *args],
+        [executable_path("git"), "-C", str(REPO), *args],
         timeout=15,
         cwd=REPO,
         env=dict(_GIT_ENV),
@@ -202,8 +222,8 @@ class EventStream:
             "text": text,
         }
         data = _canonical(event)
-        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW
-        fd = os.open(self.path, flags, 0o600)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | NOFOLLOW
+        fd = secure_open(self.path, flags, 0o600)
         with os.fdopen(fd, "ab") as handle:
             handle.write(data)
             handle.flush()

@@ -8,6 +8,7 @@ and GPU table persist across camera moves and detail changes.
 from __future__ import annotations
 
 import gzip
+import io
 import json
 import math
 import time
@@ -81,15 +82,22 @@ class WorldTreeModel(QAbstractListModel):
     def __init__(self,parent=None,*,assets=ASSETS,catalog_name='world-trees.catalog.json',schema='gg.world-tree-catalog.v1'):
         super().__init__(parent)
         self.assets=assets
-        self.catalog=json.loads((assets/catalog_name).read_text())
-        if self.catalog['schema']!=schema or self.catalog['instance_stride']!=80:
-            raise ValueError('invalid world tree catalog')
+        catalog_path=assets/catalog_name
         from backend import game_engine_planet as planet
         from backend.game_engine_terrain import DEFAULT_WORLD_SEED
+        self.assets_available=catalog_path.is_file()
+        # Private authored catalogs are optional in an exported desktop.
+        # Existing malformed or stale catalogs still fail their validation.
+        self.catalog=json.loads(catalog_path.read_text(encoding='utf-8')) if self.assets_available else dict(
+            schema=schema,instance_stride=80,planet_id=planet.PLANET_ID,
+            map_revision=planet.MAP_REVISION,seed=DEFAULT_WORLD_SEED,sectors={},meshes=[],
+            source='NOT_INSTALLED',tree_count=0,place_count=0,object_count=0,sector_m=1024)
+        if self.catalog['schema']!=schema or self.catalog['instance_stride']!=80:
+            raise ValueError('invalid world tree catalog')
         if (self.catalog['planet_id']!=planet.PLANET_ID or self.catalog['map_revision']!=planet.MAP_REVISION
                 or self.catalog['seed']!=DEFAULT_WORLD_SEED):
             raise ValueError('world tree catalog needs rebuilding for this map')
-        self.file=(assets/self.catalog.get('data_file','world-trees.instances')).open('rb')
+        self.file=(assets/self.catalog.get('data_file','world-trees.instances')).open('rb') if self.assets_available else io.BytesIO()
         self.destroyed.connect(lambda:self.file.close())
         self._indexed_sectors=self.catalog['sectors']
         self._sector_index=SectorIndex(self._indexed_sectors)

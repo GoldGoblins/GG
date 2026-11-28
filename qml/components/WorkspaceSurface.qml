@@ -1,5 +1,7 @@
 pragma ComponentBehavior: Bound
 
+
+import "." as RuntimeTheme
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs
@@ -10,6 +12,8 @@ Item {
     objectName: "workspaceSurface"
 
     signal activeObjectChanged(string objectId, string title)
+    signal knowledgePromptRequested(string text)
+    signal dataVaultReferenceRequested(string branch, string path, string source)
 
     property var liveAidBackend: null
     property bool editorLoaded: false
@@ -29,6 +33,8 @@ Item {
     property string externalChangePath: ""
     property string externalChangeText: ""
     property string externalChangeKind: ""
+    property var vaultFiles: ({})
+    property var vaultDocument: null
     readonly property bool codeAuthoringActive:
         root.editorLoaded
         && root.currentObjectType === "CODE_FILE"
@@ -36,6 +42,7 @@ Item {
     readonly property bool codeSaveAvailable:
         root.currentObjectType === "CODE_FILE"
         && root.currentObjectProvenance === "REAL_UI_STATE"
+        && (!root.vaultDocument || root.vaultDocument.editable)
     readonly property string editorText: codeEditor.text
     property string liveAidState: "IDLE"
     property var liveAidDiagnostics: []
@@ -75,8 +82,25 @@ Item {
     property real chromeY: 12
     property var _chromeDone: null
     property var _addrCmd: null
+    property var _addrPane: null
+    property var _webOpCurrent: ({})
+    property var _webOpPane: null
+    property int _webOpEpoch: 0
     property string _addrTarget: ""
     property int _addrIndex: 0
+    Connections {
+        target: root.scratchHost()
+        ignoreUnknownSignals: true
+        function onWebOperatorCancelled(commandId, reason) {
+            root.cancelWebOperator(commandId, reason)
+        }
+    }
+    onLiveWebPaneChanged: {
+        var action = String(root._webOpCurrent.action || "")
+        if (root._webOpPane && root._webOpPane !== root.liveWebPane
+                && ["TAB_NEW", "TAB_CLOSE", "TAB_NEXT", "TAB_PREV"].indexOf(action) < 0)
+            root.cancelWebOperator(String(root._webOpCurrent.command_id || ""), "PANE_CHANGED")
+    }
     readonly property string currentContextReference:
         root.currentObjectId.length > 0 ? "@current" : "@workspace"
     readonly property string slashCommandTemplate:
@@ -167,6 +191,8 @@ Item {
     }
 
     function saveCodeBuffer() {
+        if (root.vaultDocument)
+            return root.saveVaultBuffer()
         if (!root.codeSaveAvailable) {
             root.liveAidEvidenceSummary =
                 "LOCAL FILE BUFFER · SAVE THROUGH CODEX OR TERMINAL"
@@ -183,6 +209,8 @@ Item {
     }
 
     function externalChangeMatchesCurrent(path, kind) {
+        if (root.vaultDocument)
+            return false
         var p = String(path || "")
         var k = String(kind || "")
 
@@ -327,6 +355,7 @@ Item {
     }
 
     function resetAuthoringBuffer() {
+        root.vaultDocument = null
         root.editorLoaded = false
         root.editorDirty = false
         root.editorBaseText = ""
@@ -555,23 +584,42 @@ Item {
     property bool showProductSourceTabs: false
     property real chatWidthRatio: 0.31
     property int telemetryWidth: 168
-    property color accentColor: "#8a8a8a"
-    property color frameBorder: "#6a6a6a"
+    property color accentColor: RuntimeTheme.GGTheme.accent
+    property var paletteRoles: ({})
+    property color frameBorder: RuntimeTheme.GGTheme.edge
     property int frameRadius: 4
     property bool showOpenTabInInput: false
     property bool showInnerEditorChrome: true
     property bool settingsOpen: false
+    property bool keepSettings: false
     property bool chatBusy: false
     property string engineTarget: "GROK_TUI"
     property string hostKind: "CODE"
+    property string pendingCryptoSection:""
+    property var pendingCryptoView: null
+    readonly property var cryptoView: cryptoPane.hostAttached && cryptoPane.item
+        ? cryptoPane.item.viewPosition : pendingCryptoView
+    property bool keepExternal: false
     property bool keepGameEngine: false
     property bool keepResearch: false
     property string pendingResearchSection: ""
     onHostKindChanged: {
+        if (hostKind === "MARKETPLACE") {
+            root.setHostKind("MARKETPLACE")
+            return
+        }
+        if (hostKind !== "CRYPTO") {
+            root.pendingCryptoSection = ""
+            root.pendingCryptoView = null
+        }
+        if (hostKind !== "WEB" && root.pendingWebOpPayload.length === 0)
+            root.cancelWebOperator(String(root._webOpCurrent.command_id || ""), "PANE_HIDDEN")
         if (hostKind === "QIP") {
             root.openResearch("WASM LAB")
             return
         }
+        if (hostKind === "EXTERNAL")
+            keepExternal = true
         if (hostKind === "RESEARCH")
             keepResearch = true
         if (hostKind === "GAME_ENGINE")
@@ -599,15 +647,29 @@ Item {
     property string browseBarText: ""
     property int sitePreviewNonce: 0
     property string siteImportStatus: "SITE · waiting for import"
+    property string siteJobId: ""
+    property string siteJobState: "IDLE"
+    property string siteJobKind: ""
+    readonly property bool siteImportBusy: siteJobState === "RUNNING" || siteJobState === "CANCELLING"
+    property string siteHealthSummary: "PHP · not checked · CHECK PHP inspects the local runtime"
+    property string siteHealthDetail: ""
+    property string siteVersionSummary: "Version evidence only · running server not verified"
+
+    Timer {
+        interval: 120
+        repeat: true
+        running: root.siteImportBusy && root.siteJobId.length > 0
+        onTriggered: root.pollSiteJob()
+    }
     property bool sitePreviewRunning: false
     property string sitePreviewOrigin: ""
     property bool sitePreviewFullscreen: false
-    property alias snippetModel: siteFileModel
     ListModel { id: siteFileModel }
 
     signal chatWidthRatioRequested(real value)
     signal telemetryWidthRequested(int value)
     signal accentColorRequested(color value)
+    signal paletteRolesRequested(var value)
     signal frameBorderRequested(color value)
     signal frameRadiusRequested(int value)
     signal demoVisibilityRequested(bool value)
@@ -917,6 +979,17 @@ Item {
         }
     }
 
+    function openCrypto(section) {
+        root.pendingCryptoView = null
+        root.pendingCryptoSection = String(section || "WALLET")
+        root.setHostKind("CRYPTO")
+        if (root.hostKind !== "CRYPTO") {
+            root.pendingCryptoSection = ""
+            return
+        }
+        cryptoPane.applyPendingSection()
+    }
+
     function setHostKind(kind) {
         var requestedKind = String(kind || "").toUpperCase()
         if (requestedKind === "QIP") {
@@ -926,6 +999,17 @@ Item {
         if (!root.hostKindEnabled(requestedKind)) {
             if (requestedKind !== "CODE")
                 root.setHostKind("CODE")
+            return
+        }
+        if (requestedKind === "MARKETPLACE") {
+            root.pendingCryptoView = null
+            root.pendingCryptoSection = "MARKETPLACE"
+            root.setHostKind("CRYPTO")
+            if (root.hostKind !== "CRYPTO") {
+                root.pendingCryptoSection = ""
+                return
+            }
+            cryptoPane.applyPendingSection()
             return
         }
         kind = requestedKind
@@ -938,7 +1022,9 @@ Item {
         root.hostKind = kind
         if (kind === "GAME_ENGINE")
             root.keepGameEngine = true
-        if (kind === "CRYPTO" || kind === "MARKETPLACE" || kind === "TMOG" || kind === "OSINT" || kind === "QIP" || kind === "MEDIA" || kind === "DRAW" || kind === "GAME_ENGINE" || kind === "NODES" || kind === "FLOW" || kind === "RESEARCH")
+        if (kind === "CODE" && root.vaultDocument)
+            return
+        if (kind === "CRYPTO" || kind === "MARKETPLACE" || kind === "TMOG" || kind === "OSINT" || kind === "KNOWLEDGE" || kind === "QIP" || kind === "MEDIA" || kind === "DRAW" || kind === "GAME_ENGINE" || kind === "NODES" || kind === "FLOW" || kind === "RESEARCH")
             return
         if (
             kind === "CODE"
@@ -1006,6 +1092,7 @@ Item {
             || id.indexOf("ws.web.stub.") === 0
             || id.indexOf("ws.site.current.") === 0
             || id.indexOf("ws.site.file.") === 0
+            || id.indexOf("ws.vault.file.") === 0
     }
 
     function scratchHost() {
@@ -1064,6 +1151,8 @@ Item {
     }
 
     function saveScratchBuffer() {
+        if (root.vaultDocument)
+            return root.saveVaultBuffer()
         if (String(root.currentObjectId).indexOf("ws.site.file.") === 0)
             return root.saveSiteBuffer()
         return root.saveScratchAs(root.scratchFileName())
@@ -1079,6 +1168,8 @@ Item {
     }
 
     function openSaveAsDialog() {
+        if (root.vaultDocument)
+            return
         var host = root.scratchHost()
         var folder = "file:///home/GG/.local/state/goldgoblins/gg-ai-desktop/scratch"
         var name = root.scratchFileName()
@@ -1184,6 +1275,8 @@ Item {
         if (index < 0 || index >= workspaceObjects.count)
             return
         var item = workspaceObjects.get(index)
+        var objectId = item.objectId
+        var vaultFile = root.vaultFiles[objectId]
         if (
             item.objectType === "WEBSITE"
             && item.provenanceClass === "REAL_UI_STATE"
@@ -1202,8 +1295,13 @@ Item {
             && item.objectType === "CODE_FILE"
             && item.provenanceClass === "REAL_UI_STATE"
             && root.editorDirty
-        )
+        ) {
+            if (vaultFile) {
+                root.liveAidEvidenceSummary = "Spara eller kasta ändringarna innan du stänger filen."
+                return
+            }
             root.saveScratchBuffer()
+        }
         var host = root.scratchHost()
         if (
             host !== null
@@ -1213,10 +1311,14 @@ Item {
         var closedKind = root.hostKindForType(item.objectType)
         var wasCurrent = index === root.currentIndex
         workspaceObjects.remove(index)
+        if (vaultFile)
+            delete root.vaultFiles[objectId]
         if (root.currentIndex > index)
             root.currentIndex -= 1
         if (!wasCurrent)
             return
+        if (vaultFile)
+            root.resetAuthoringBuffer()
         root.setHostKind(closedKind)
     }
 
@@ -1299,14 +1401,91 @@ Item {
     }
 
     function chooseSnippet(relative) {
-        root.ensureSiteCodeObject(relative)
-        if (root.hostKind === "CODE")
-            root.activate(root.ensureSiteCodeObject(relative))
-        else
-            root.openSiteFile(relative)
+        var index = root.ensureSiteCodeObject(relative)
+        var id = workspaceObjects.get(index).objectId
+        root.activate(index)
+        return root.currentObjectId === id
+    }
+
+    function openVaultFile(branch, path, document) {
+        for (var i = 0; i < workspaceObjects.count; ++i) {
+            var item = workspaceObjects.get(i)
+            if (root.vaultFiles[item.objectId] && item.sourcePath === document.source) {
+                if (!root.editorDirty) {
+                    root.vaultFiles[item.objectId] = {branch: branch, path: path}
+                    if (root.currentObjectId === item.objectId)
+                        root.loadVaultBuffer(document)
+                }
+                root.activate(i, document)
+                return root.currentObjectId === item.objectId
+            }
+        }
+        if (root.editorDirty) {
+            root.hostKind = "CODE"
+            root.liveAidEvidenceSummary = "Spara det öppna dokumentet innan du byter fil."
+            return false
+        }
+        var id = "ws.vault.file." + root.nextInstanceSerial++
+        root.vaultFiles[id] = {branch: branch, path: path}
+        workspaceObjects.append({
+            objectId: id,
+            title: document.label,
+            objectType: "CODE_FILE",
+            provenanceClass: "REAL_UI_STATE",
+            sourcePath: document.source,
+            activityState: "IDLE"
+        })
+        root.activate(workspaceObjects.count - 1, document)
+        return true
+    }
+
+    function loadVaultBuffer(document) {
+        root.vaultDocument = document
+        root.editorLoaded = false
+        root.editorSourceName = document.source
+        root.editorLanguage = document.label.split(".").pop()
+        root.editorBaseText = document.text
+        codeEditor.text = document.text
+        codeEditor.cursorPosition = 0
+        root.editorDirty = false
+        root.editorLoaded = true
+        root.editorFeedbackState = "SYNCED"
+        root.liveAidEvidenceSummary = document.editable ? "DATAVALV" : "DATAVALV · LÄSLÄGE"
+        root.updateEditorCursor()
+    }
+
+    function saveVaultBuffer() {
+        if (!root.vaultDocument.editable)
+            return false
+        var file = root.vaultFiles[root.currentObjectId]
+        var document = JSON.parse(root.scratchHost().dataVaultSave(file.branch, file.path, root.vaultDocument.revision, codeEditor.text))
+        if (document.error) {
+            root.liveAidEvidenceSummary = document.error
+            return false
+        }
+        root.vaultDocument = document
+        root.editorBaseText = document.text
+        root.editorDirty = false
+        root.editorFeedbackState = "SAVED"
+        root.liveAidEvidenceSummary = "Sparat i originalfilen."
+        return true
+    }
+
+    function followVaultLink(link) {
+        var file = root.vaultFiles[root.currentObjectId]
+        var host = root.scratchHost()
+        var result = JSON.parse(host.dataVaultFollow(file.branch, file.path, link.path, link.wiki))
+        var document = result.error ? result : JSON.parse(host.dataVaultRead(file.branch, result.path))
+        if (document.error || document.text === undefined) {
+            root.liveAidEvidenceSummary = document.error || document.message || "Filen öppnas från Datavalvet."
+            return
+        }
+        root.openVaultFile(file.branch, result.path, document)
     }
 
     function openSiteFile(relative) {
+        if (root.vaultDocument)
+            return
         var host = root.scratchHost()
         if (host === null)
             return
@@ -1361,6 +1540,7 @@ Item {
     }
 
     function moveChromeTo(item, ox, oy, done) {
+        done = root._webGuard(root._webOpCurrent, done)
         if (!item) {
             if (typeof done === "function")
                 done()
@@ -1411,6 +1591,7 @@ Item {
         }
         root.chromeShape = "text"
         root._addrCmd = cmd
+        root._addrPane = pane
         root._addrTarget = String(url || "")
         root._addrIndex = 0
         root.addressTyping = true
@@ -1424,6 +1605,12 @@ Item {
     }
 
     function _addrTick() {
+        if (!root._webCommandLive(root._addrCmd))
+            return
+        if (root._addrPane !== root.liveWebPane) {
+            root.cancelWebOperator(String(root._addrCmd.command_id || ""), "PANE_CHANGED")
+            return
+        }
         if (root._addrIndex >= root._addrTarget.length) {
             addrTypeTimer.stop()
             root.addressTyping = false
@@ -1433,19 +1620,19 @@ Item {
             if (pane && pane.waitLoad) {
                 pane.agentActive = true
                 pane.agentShape = "wait"
-                pane.waitLoad(function(state) {
+                pane.waitLoad(root._webGuard(cmd, function(state) {
                     root.chromeOn = false
                     var href = pane.currentHref()
                     root.reportWebOperator(
                         cmd,
-                        state === "PASS" || href.length > 0,
+                        state === "PASS",
                         state === "PASS" ? "OPENED_WEB_TAB" : "OPEN_" + state,
                         href || root._addrTarget,
                         "",
                         "",
                         []
                     )
-                })
+                }))
                 return
             }
             root.chromeOn = false
@@ -1459,6 +1646,7 @@ Item {
     }
 
     function clickPlusThen(done) {
+        done = root._webGuard(root._webOpCurrent, done)
         var pane = root.liveWebPane
         if (pane) {
             pane.agentActive = false
@@ -1476,7 +1664,54 @@ Item {
         })
     }
 
-    function reportWebOperator(cmd, ok, reason, url, title, text, links, image) {
+    function _webCommandLive(cmd) {
+        if (!cmd || !cmd.command_id || cmd.command_id !== root._webOpCurrent.command_id)
+            return false
+        if (Number(cmd.expires_at || 0) > 0 && Date.now() / 1000 >= Number(cmd.expires_at)) {
+            root.cancelWebOperator(String(cmd.command_id), "OPERATOR_TIMEOUT")
+            return false
+        }
+        return true
+    }
+
+    function _webGuard(cmd, fn) {
+        var epoch = root._webOpEpoch
+        return function(value) {
+            if (epoch !== root._webOpEpoch || !root._webCommandLive(cmd))
+                return
+            if (typeof fn === "function")
+                fn(value)
+        }
+    }
+
+    function cancelWebOperator(commandId, reason) {
+        var cmd = root._webOpCurrent
+        if (!commandId || !cmd || String(cmd.command_id || "") !== String(commandId))
+            return
+        root.pendingWebOpPayload = ""
+        webOpRetry.stop()
+        addrTypeTimer.stop()
+        chromeMove.doneFn = null
+        chromeMove.stop()
+        root.addressTyping = false
+        root.chromeOn = false
+        var pane = root._webOpPane
+        if (pane && pane.cancelLoadWait)
+            pane.cancelLoadWait()
+        if (pane && pane.cancelOperator)
+            pane.cancelOperator(commandId, reason || "OPERATOR_CANCELLED")
+        if (String(root._webOpCurrent.command_id || "") === String(commandId))
+            root.reportWebOperator(cmd, false, reason || "OPERATOR_CANCELLED", "", "", "", [])
+    }
+
+    function reportWebOperator(cmd, ok, reason, url, title, text, links, image, completionUncertain) {
+        if (!cmd || !cmd.command_id || cmd.command_id !== root._webOpCurrent.command_id)
+            return
+        root._webOpCurrent = ({})
+        root._webOpEpoch += 1
+        root._webOpPane = null
+        root._addrCmd = null
+        root._addrPane = null
         var host = root.scratchHost()
         if (!host || !host.webOperatorReport)
             return
@@ -1497,6 +1732,7 @@ Item {
             "text": text || "",
             "links": links || [],
             "image": image || "",
+            "completion_uncertain": completionUncertain === true,
             "action_authority": scoped ? "TASK_SCOPED" : "NONE",
             "general_action_authority": scoped ? "TASK_SCOPED" : "NONE",
             "scope_authority": scoped
@@ -1508,6 +1744,16 @@ Item {
     }
 
     function applyWebOperator(payload) {
+        var cmd
+        try { cmd = JSON.parse(String(payload || "{}")) } catch (err) { return }
+        if (!cmd.command_id || cmd.command_id === root._webOpCurrent.command_id)
+            return
+        if (root._webOpCurrent.command_id)
+            root.cancelWebOperator(String(root._webOpCurrent.command_id), "OPERATOR_REPLACED")
+        root._webOpCurrent = cmd
+        root._webOpEpoch += 1
+        if (!root._webCommandLive(cmd))
+            return
         if (root.hostKind !== "WEB") {
             // An approved visible-WEB action may arrive while the user is
             // looking at CODE, SITE or another workspace surface.  Switch
@@ -1570,6 +1816,9 @@ Item {
             return
         }
         var action = String(cmd.action || "")
+        if (!root._webCommandLive(cmd))
+            return
+        root._webOpPane = root.liveWebPane
         if (action === "TAB_NEW") {
             var sel = String(cmd.selector || "")
             var url = String(cmd.url || "")
@@ -1588,12 +1837,17 @@ Item {
                     "selector": sel,
                     "text": "aux",
                     "risk_class": cmd.risk_class,
+                    "expires_at": Number(cmd.expires_at || 0),
                     "task_scoped_authorization": cmd.task_scoped_authorization || null
-                }, function(result) {
+                }, root._webGuard(cmd, function(result) {
                     var value = result || {}
+                    if (value.ok !== true) {
+                        root.reportWebOperator(cmd, false, String(value.reason || "FAIL"), "", "", "", [], "", value.completion_uncertain)
+                        return
+                    }
                     var href = String(value.url || "")
                     var before = root.webTabCount()
-                    Qt.callLater(function() {
+                    Qt.callLater(root._webGuard(cmd, function() {
                         if (root.webTabCount() === before && href.length > 0)
                             root.openWebTab(href)
                         root.reportWebOperator(
@@ -1605,8 +1859,8 @@ Item {
                             String(root.webTabCount()),
                             []
                         )
-                    })
-                })
+                    }))
+                }))
                 return
             }
             root.clickPlusThen(function() {
@@ -1635,6 +1889,7 @@ Item {
                     "action_authority": cmd.action_authority || "NONE",
                     "scope_authority": cmd.scope_authority || "NONE",
                     "task_scoped_authorization": cmd.task_scoped_authorization || null
+                    , "expires_at": Number(cmd.expires_at || 0)
                 })
                 root.pendingWebOpTries = 0
                 webOpRetry.restart()
@@ -1678,7 +1933,7 @@ Item {
             root.typeAddressThenGo(String(cmd.url || ""), cmd)
             return
         }
-        pane.playOperator(cmd, function(result) {
+        pane.playOperator(cmd, root._webGuard(cmd, function(result) {
             var value = result || {}
             root.reportWebOperator(
                 cmd,
@@ -1688,9 +1943,10 @@ Item {
                 String(value.title || ""),
                 String(value.text || ""),
                 value.links || [],
-                String(value.image || "")
+                String(value.image || ""),
+                value.completion_uncertain
             )
-        })
+        }))
     }
 
     function applySitePreviewUrl() {
@@ -1712,6 +1968,8 @@ Item {
     }
 
     function ensureSitePreview() {
+        if (root.siteImportBusy)
+            return false
         var host = root.scratchHost()
         if (host === null)
             return false
@@ -1779,7 +2037,101 @@ Item {
         root.sitePreviewFullscreen = false
     }
 
+    function assessSitePhpVersion(value) {
+        var host = root.scratchHost()
+        if (!host || !host.sitePhpVersionAssessment)
+            return false
+        try {
+            var result = JSON.parse(String(host.sitePhpVersionAssessment(value)))
+            root.siteVersionSummary = String(result.status || "UNKNOWN")
+                + " · version evidence only · running server not verified · " + String(result.detail || "")
+            return true
+        } catch (error) {
+            root.siteVersionSummary = "UNKNOWN · version could not be assessed"
+            return false
+        }
+    }
+
+    function applySiteJobReply(reply) {
+        var state = String(reply.state || "ERROR")
+        if (reply.job_id) {
+            root.siteJobId = String(reply.job_id)
+            root.siteJobKind = String(reply.kind || root.siteJobKind)
+        }
+        root.siteJobState = state
+        if (root.siteJobKind !== "HEALTH" && root.siteImportBusy) {
+            root.sitePreviewRunning = false
+            root.sitePreviewOrigin = ""
+            root.sitePreviewFullscreen = false
+        }
+        if (state === "RUNNING" || state === "CANCELLING") {
+            root.siteImportStatus = (state === "CANCELLING" ? "CANCELLING" : "IMPORT " + root.siteJobKind)
+                + " · " + String(reply.phase || "starting")
+                + (Number(reply.total) > 0 ? " · " + String(reply.current || 0) + "/" + String(reply.total) : "")
+            return
+        }
+        if (reply.health) {
+            var health = reply.health
+            root.siteHealthSummary = "PHP · " + String(health.version || health.runtime || "UNKNOWN")
+                + " · " + String(health.status || "UNKNOWN")
+                + (health.restart_required ? " · RESTART PREVIEW REQUIRED" : "")
+                + " · rules " + String(health.rules_date || "unknown")
+            root.siteHealthDetail = String(health.detail || "")
+        }
+        if (root.siteJobKind === "TREE") {
+            root.refreshSiteFiles()
+            if (state === "DONE") {
+                var host = root.scratchHost()
+                var preferred = host && host.preferredSiteFile ? String(host.preferredSiteFile()) : ""
+                if (preferred.length > 0)
+                    root.openSiteFile(preferred)
+            }
+        }
+        root.siteImportStatus = String(reply.summary || reply.reason || state)
+        root.liveAidEvidenceSummary = root.siteImportStatus
+    }
+
+    function startSiteJob(kind, source) {
+        var host = root.scratchHost()
+        if (!host || !host.siteStart)
+            return false
+        if (root.siteImportBusy)
+            return true
+        try {
+            var reply = JSON.parse(String(host.siteStart(kind, source)))
+            root.siteJobKind = kind
+            root.applySiteJobReply(reply)
+        } catch (error) {
+            root.siteImportStatus = "FAIL: SITE job could not start"
+        }
+        return true
+    }
+
+    function pollSiteJob() {
+        var host = root.scratchHost()
+        if (!host || !host.siteStatus)
+            return
+        try {
+            var reply = JSON.parse(String(host.siteStatus(root.siteJobId)))
+            if (reply.job_id && String(reply.job_id) !== root.siteJobId)
+                return
+            root.applySiteJobReply(reply)
+        } catch (error) {
+            root.siteImportStatus = "SITE · waiting for job status"
+        }
+    }
+
+    function cancelSiteJob() {
+        var host = root.scratchHost()
+        if (host && host.siteCancel && root.siteImportBusy) {
+            try { root.applySiteJobReply(JSON.parse(String(host.siteCancel(root.siteJobId)))) }
+            catch (error) { root.siteImportStatus = "SITE · cancellation status unavailable" }
+        }
+    }
+
     function importSiteSqlFromDialog(urlString) {
+        if (root.startSiteJob("SQL", urlString))
+            return
         var host = root.scratchHost()
         if (host === null)
             return
@@ -1790,6 +2142,8 @@ Item {
     }
 
     function importSiteFromDialog(urlString) {
+        if (root.startSiteJob("TREE", urlString))
+            return
         var host = root.scratchHost()
         if (host === null)
             return
@@ -1809,6 +2163,8 @@ Item {
     }
 
     function saveSiteBuffer() {
+        if (root.siteImportBusy)
+            return false
         var host = root.scratchHost()
         if (host === null)
             return false
@@ -1848,6 +2204,8 @@ Item {
     }
 
     function openScratchBuffer() {
+        if (root.vaultDocument)
+            return
         var host = root.scratchHost()
         var name = root.scratchFileName()
         var body = ""
@@ -1882,6 +2240,8 @@ Item {
         var p = String(path || "")
         var body = String(text || "")
         var k = String(kind || "")
+        if (root.vaultDocument && k !== "site-dir")
+            return
         if (k === "site-dir") {
             root.refreshSiteFiles()
             if (
@@ -1940,7 +2300,7 @@ Item {
         }
     }
 
-    function activate(index) {
+    function activate(index, vaultData) {
         if (index < 0 || index >= workspaceObjects.count)
             return
         var item = workspaceObjects.get(index)
@@ -1951,6 +2311,19 @@ Item {
             root.settingsOpen = false
             root.hostKind = root.hostKindForType(item.objectType)
             return
+        }
+        var vaultFile = root.vaultFiles[item.objectId]
+        if (root.editorDirty && (vaultFile || root.vaultDocument)) {
+            root.hostKind = "CODE"
+            root.liveAidEvidenceSummary = "Spara det öppna dokumentet innan du byter fil."
+            return
+        }
+        if (vaultFile && !vaultData) {
+            vaultData = JSON.parse(root.scratchHost().dataVaultRead(vaultFile.branch, vaultFile.path))
+            if (vaultData.error || vaultData.text === undefined) {
+                root.liveAidEvidenceSummary = vaultData.error || vaultData.message || "Filen är inte tillgänglig."
+                return
+            }
         }
         root.settingsOpen = false
         root.currentIndex = index
@@ -1965,16 +2338,25 @@ Item {
         root.resetAuthoringBuffer()
         root.syncObjectActivities()
 
+        if (vaultFile) {
+            root.loadVaultBuffer(vaultData)
+            return
+        }
+
         if (
             item.objectType === "CODE_FILE"
             && item.provenanceClass === "REAL_UI_STATE"
         ) {
             if (String(item.sourcePath || "").length > 0)
                 Qt.callLater(function() {
-                    root.openSiteFile(item.sourcePath)
+                    if (root.currentObjectId === item.objectId)
+                        root.openSiteFile(item.sourcePath)
                 })
             else
-                Qt.callLater(root.openScratchBuffer)
+                Qt.callLater(function() {
+                    if (root.currentObjectId === item.objectId)
+                        root.openScratchBuffer()
+                })
             return
         }
 
@@ -2033,6 +2415,8 @@ Item {
     onChatBusyChanged: root.syncObjectActivities()
     onEngineTargetChanged: root.syncObjectActivities()
     onSettingsOpenChanged: {
+        if (settingsOpen)
+            root.keepSettings = true
         if (root.settingsOpen)
             root.sitePreviewFullscreen = false
     }
@@ -2057,16 +2441,6 @@ Item {
             if (root.liveFeedbackEnabled)
                 root.requestLiveAidAnalysis()
         }
-    }
-
-    // Lightweight editor state stays responsive at the display cadence. The
-    // compiler/model work remains debounced in analysisTimer above.
-    Timer {
-        id: editorFrameTimer
-        interval: 16
-        repeat: true
-        running: root.editorLoaded
-        onTriggered: root.updateEditorCursor()
     }
 
     Timer {
@@ -2149,7 +2523,7 @@ Item {
         visible: false
         color: "#00c8a97e"
         border.width: 2
-        border.color: "#c8a97e"
+        border.color: RuntimeTheme.GGTheme.accent
         x: root.chromeX - width / 2
         y: root.chromeY - height / 2
 
@@ -2215,8 +2589,8 @@ Item {
     }
 
     Connections {
-        target: Window.window && Window.window.surfaceHost
-            ? Window.window.surfaceHost
+        target: root.Window.window && root.Window.window.surfaceHost
+            ? root.Window.window.surfaceHost
             : null
         ignoreUnknownSignals: true
 
@@ -2586,19 +2960,9 @@ Item {
 
     }
 
-    Rectangle {
-        z: 5
-        anchors.left: tabs.left
-        anchors.leftMargin: -6
-        anchors.top: tabs.top
-        width: tabs.width + 12
-        height: 18
-        color: "#161616"
-        visible: tabs.width > 0
-    }
-
     readonly property string frameKindLabel: root.settingsOpen
         ? "SETTINGS"
+        : root.hostKind === "CRYPTO" ? ((cryptoPane.item && cryptoPane.item.workspaceFrameLabel) || "CRYPTO")
         : (root.hostKind === "GAME_ENGINE"
             ? "GAME ENGINE"
             : (root.hostKind === "NODES"
@@ -2661,7 +3025,7 @@ Item {
                     : 0
                 height: 18
 
-                Text {
+                GGText { colorKey: "ui.WorkspaceSurface.1";
                     id: sepText
                     text: " | "
                     height: 18
@@ -2682,24 +3046,24 @@ Item {
                         }
                         return false
                     }
-                    color: "#a8b0b8"
+                    color: RuntimeTheme.GGTheme.muted
                     font.family: "monospace"
                     font.pixelSize: 12
                 }
 
-                Text {
+                GGText { colorKey: "ui.WorkspaceSurface.2";
                     id: tabText
                     anchors.left: sepText.visible ? sepText.right : parent.left
                     height: 18
                     verticalAlignment: Text.AlignVCenter
                     text: tabButton.title
-                    color: tabButton.tabCurrent ? "#d8dee9" : "#a8b0b8"
+                    color: tabButton.tabCurrent ? RuntimeTheme.GGTheme.text : RuntimeTheme.GGTheme.muted
                     font.family: "monospace"
                     font.pixelSize: 12
                     font.bold: tabButton.tabCurrent
                 }
 
-                Text {
+                GGText { colorKey: "ui.WorkspaceSurface.3";
                     id: closeText
                     objectName: "workspaceCloseInstanceButton"
                     z: 12
@@ -2708,7 +3072,7 @@ Item {
                     height: 18
                     verticalAlignment: Text.AlignVCenter
                     text: " ×"
-                    color: "#c8a97e"
+                    color: RuntimeTheme.GGTheme.accent
                     font.family: "monospace"
                     font.pixelSize: 12
                     visible: root.isSpawnedObject(tabButton.objectId)
@@ -2745,6 +3109,7 @@ Item {
                 && root.hostKind !== "MARKETPLACE"
                 && root.hostKind !== "TMOG"
                 && root.hostKind !== "OSINT"
+                && root.hostKind !== "KNOWLEDGE"
                 && root.hostKind !== "QIP"
                 && root.hostKind !== "MEDIA"
                 && root.hostKind !== "DRAW"
@@ -2758,16 +3123,16 @@ Item {
                 id: spawnTabRow
                 spacing: 0
 
-                Text {
+                GGText { colorKey: "ui.WorkspaceSurface.4";
                     text: " | "
-                    color: "#a8b0b8"
+                    color: RuntimeTheme.GGTheme.muted
                     font.family: "monospace"
                     font.pixelSize: 12
                 }
 
-                Text {
+                GGText { colorKey: "ui.WorkspaceSurface.5";
                     text: "+"
-                    color: "#c8cdd4"
+                    color: RuntimeTheme.GGTheme.text
                     font.family: "monospace"
                     font.pixelSize: 12
                 }
@@ -2789,25 +3154,25 @@ Item {
                 id: settingsTabRow
                 spacing: 0
 
-                Text {
+                GGText { colorKey: "ui.WorkspaceSurface.6";
                     text: " | "
-                    color: "#a8b0b8"
+                    color: RuntimeTheme.GGTheme.muted
                     font.family: "monospace"
                     font.pixelSize: 12
                 }
 
-                Text {
+                GGText { colorKey: "ui.WorkspaceSurface.7";
                     text: "Settings"
-                    color: "#d8dee9"
+                    color: RuntimeTheme.GGTheme.text
                     font.family: "monospace"
                     font.pixelSize: 12
                     font.bold: true
                 }
 
-                Text {
+                GGText { colorKey: "ui.WorkspaceSurface.8";
                     objectName: "settingsTabCloseButton"
                     text: " ×"
-                    color: "#c8cdd4"
+                    color: RuntimeTheme.GGTheme.text
                     font.family: "monospace"
                     font.pixelSize: 12
 
@@ -2830,6 +3195,7 @@ Item {
             && root.hostKind === "CODE"
             && root.currentObjectProvenance === "REAL_UI_STATE"
             && root.currentObjectType === "CODE_FILE"
+            && (!root.vaultDocument || root.vaultDocument.editable)
         anchors.right: parent.right
         anchors.rightMargin: 88
         anchors.top: parent.top
@@ -2837,21 +3203,16 @@ Item {
         height: 18
         width: scratchSaveRow.implicitWidth + 12
 
-        Rectangle {
-            anchors.fill: parent
-            color: "#161616"
-        }
-
         Row {
             id: scratchSaveRow
             anchors.centerIn: parent
             spacing: 10
 
-            Text {
+            GGText { colorKey: "ui.WorkspaceSurface.9";
                 height: 18
                 verticalAlignment: Text.AlignVCenter
                 text: root.editorDirty ? "SAVE" : "SAVED"
-                color: "#c8cdd4"
+                color: RuntimeTheme.GGTheme.text
                 font.family: "monospace"
                 font.pixelSize: 12
                 font.bold: true
@@ -2863,12 +3224,13 @@ Item {
                 }
             }
 
-            Text {
+            GGText { colorKey: "ui.WorkspaceSurface.10";
                 objectName: "workspaceSaveScratchButton"
+                visible: !root.vaultDocument
                 height: 18
                 verticalAlignment: Text.AlignVCenter
                 text: "SAVE AS"
-                color: "#c8cdd4"
+                color: RuntimeTheme.GGTheme.text
                 font.family: "monospace"
                 font.pixelSize: 12
                 font.bold: true
@@ -2882,13 +3244,30 @@ Item {
         }
     }
 
-    GgFrame {
+    GgFrame { property string uiColorScope: "ui.widget.WorkspaceSurface.GgFrame.1";
         id: workspaceFrame
+        objectName: "workspaceNativeFrame"
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 8
+        // Tabs and actions occupy real openings in the frame. They do not
+        // paint a matching surface over a continuous border.
+        topGaps: {
+            var gaps = []
+            if (tabs.visible && tabs.width > 0)
+                gaps.push({start: tabs.x - workspaceFrame.x - 6,
+                           end: tabs.x - workspaceFrame.x + tabs.width + 6})
+            if (codeActions.visible && codeActions.width > 0)
+                gaps.push({start: codeActions.x - workspaceFrame.x,
+                           end: codeActions.x - workspaceFrame.x + codeActions.width})
+            return gaps
+        }
+        bottomGaps: hostKindFooter.visible && hostKindFooter.width > 0
+            ? [{start: hostKindFooter.x - workspaceFrame.x - 6,
+                end: hostKindFooter.x - workspaceFrame.x + hostKindFooter.width + 6}]
+            : []
         leftLegend: root.frameKindLabel
         busy: root.chatBusy
             || root.liveAidState === "QUEUED"
@@ -2905,9 +3284,11 @@ Item {
                     : "GENERATING"
             )
             : (root.hostKind === "CRYPTO"
-                ? ((cryptoPane.item && cryptoPane.item.legend) || "TESTNET")
+                ? (cryptoPane.status === Loader.Error ? "CRYPTO · LADDNINGSFEL"
+                    : !cryptoPane.hostAttached || !cryptoPane.item ? "LADDAR CRYPTO…"
+                    : cryptoPane.item.workspaceNetworkLabel)
                 : (root.hostKind === "MARKETPLACE"
-                    ? ((marketplacePane.item && marketplacePane.item.legend) || "TESTNET")
+                    ? ((marketplacePane.item && marketplacePane.item.workspaceNetworkLabel) || "PUBLIKT / LOKALT")
                     : (root.hostKind === "GAME_ENGINE"
                         ? ((gameEnginePane.item && gameEnginePane.item.legend)
                             || "LOCAL · FIXED 60 HZ")
@@ -2923,12 +3304,9 @@ Item {
                     ? "BUFFER · UNSAVED · DISK UNCHANGED"
                     : "BUFFER · UNSAVED"
             )
-            : (
-                root.hostKind === "CODE"
-                    ? "BUFFER · DISK BASE"
-                    : "DISK BASE"
-            )
-        backgroundColor: "#161616"
+            : ""
+        edgeContent: !root.settingsOpen && (root.hostKind === "CRYPTO" || root.hostKind === "MARKETPLACE")
+        backgroundColor: edgeContent ? RuntimeTheme.GGTheme.base : RuntimeTheme.GGTheme.panel
         borderColor: root.frameBorder
         radius: root.frameRadius
 
@@ -2958,7 +3336,7 @@ Item {
                     width: 0
                     height: 0
 
-                    WorkspaceObjectNode {
+                    WorkspaceObjectNode { property string uiColorScope: "ui.widget.WorkspaceSurface.WorkspaceObjectNode.2";
                         id: objectNode
                         width: objectNodeWrap.width
                         height: objectNodeWrap.height
@@ -2985,11 +3363,10 @@ Item {
         }
 
         Item {
-            width: parent.width
-            height: Math.max(
-                160,
-                root.height - 44
-            )
+            id: workspaceBody
+            objectName: "workspaceTabContent"
+            parent: workspaceFrame.contentItem
+            anchors.fill: parent
 
             Row {
                 id: authoringSurface
@@ -3001,6 +3378,7 @@ Item {
                     && root.hostKind !== "MARKETPLACE"
                     && root.hostKind !== "TMOG"
                     && root.hostKind !== "OSINT"
+                    && root.hostKind !== "KNOWLEDGE"
                     && root.hostKind !== "QIP"
                     && root.hostKind !== "MEDIA"
                     && root.hostKind !== "DRAW"
@@ -3022,7 +3400,7 @@ Item {
                     width: authoringSurface.width
                     height: authoringSurface.height
 
-                    CodeRunnerBar {
+                    CodeRunnerBar { property string uiColorScope: "ui.widget.WorkspaceSurface.CodeRunnerBar.3";
                         id: codeRunnerBar
                         objectName: "workspaceCodeRunnerBar"
                         anchors.left: parent.left
@@ -3062,31 +3440,70 @@ Item {
                         onKeepExternalRequested: root.keepExternalBuffer()
                     }
 
+                    Flow {
+                        id: vaultCodeActions
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: codeRunnerBar.bottom
+                        anchors.leftMargin: 2
+                        anchors.rightMargin: 2
+                        height: visible ? implicitHeight : 0
+                        visible: root.vaultDocument !== null
+                        spacing: 6
+
+                        ComboBox {
+                            id: vaultLinks
+                            objectName: "codeDataVaultLinks"
+                            width: Math.min(240, vaultCodeActions.width)
+                            visible: count > 0
+                            enabled: !root.editorDirty
+                            textRole: "label"
+                            currentIndex: -1
+                            displayText: "Länkar i anteckningen"
+                            model: root.vaultDocument ? root.vaultDocument.links : []
+                            onActivated: function(index) { root.followVaultLink(model[index]) }
+                        }
+
+                        GgButton {
+                            text: "Lägg filreferens i chatten"
+                            onClicked: {
+                                var file = root.vaultFiles[root.currentObjectId]
+                                root.dataVaultReferenceRequested(file.branch, file.path, root.vaultDocument.source)
+                            }
+                        }
+
+                        GgButton {
+                            text: "Kasta osparade ändringar"
+                            visible: root.editorDirty
+                            onClicked: root.loadVaultBuffer(root.vaultDocument)
+                        }
+                    }
+
                     ScrollView {
                         id: codeScroll
                         objectName: "workspaceCodeScroll"
                         anchors.fill: parent
                         anchors.leftMargin: 2
                         anchors.rightMargin: 2
-                        anchors.topMargin: codeRunnerBar.implicitHeight + 6
+                        anchors.topMargin: codeRunnerBar.implicitHeight + vaultCodeActions.height + 6
                         anchors.bottomMargin: 8
                         clip: true
-                        ScrollBar.horizontal: GgScrollBar {}
-                        ScrollBar.vertical: GgScrollBar {}
+                        ScrollBar.horizontal: GgScrollBar { property string uiColorScope: "ui.widget.WorkspaceSurface.GgScrollBar.4";}
+                        ScrollBar.vertical: GgScrollBar { property string uiColorScope: "ui.widget.WorkspaceSurface.GgScrollBar.5";}
 
                         TextArea {
                             id: codeEditor
                             objectName: "workspaceCodeEditor"
                             enabled: root.editorLoaded
-                            readOnly: false
+                            readOnly: root.vaultDocument !== null && !root.vaultDocument.editable
                             selectByMouse: true
                             selectByKeyboard: true
                             persistentSelection: true
                             textFormat: TextEdit.PlainText
                             wrapMode: TextEdit.NoWrap
-                            color: "#e6e6e6"
-                            selectionColor: "#3a3a3a"
-                            selectedTextColor: "#f2f2f2"
+                            color: RuntimeTheme.GGTheme.bright
+                            selectionColor: RuntimeTheme.GGTheme.selected
+                            selectedTextColor: RuntimeTheme.GGTheme.bright
                             font.family: "monospace"
                             font.pixelSize: 12
                             leftPadding: 12
@@ -3094,11 +3511,13 @@ Item {
                             topPadding: 8
                             bottomPadding: 12
 
-                            SelectionGuard {
+                            SelectionGuard { property string uiColorScope: "ui.widget.WorkspaceSurface.SelectionGuard.6";
                                 editor: codeEditor
                             }
 
                             Keys.onPressed: function(event) {
+                                if (codeEditor.readOnly)
+                                    return
                                 if (event.key !== Qt.Key_Tab)
                                     return
                                 var start = codeEditor.selectionStart
@@ -3130,7 +3549,7 @@ Item {
                             )
 
                             background: Rectangle {
-                                color: "#161616"
+                                color: RuntimeTheme.GGTheme.panel
                                 border.width: 0
                             }
 
@@ -3200,81 +3619,92 @@ Item {
                 }
             }
 
-            SettingsSurface {
+            DeferredSurface { property string uiColorScope: "ui.widget.WorkspaceSurface.DeferredSurface.7";
                 id: settingsSurface
                 anchors.fill: parent
                 anchors.margins: 10
                 visible: root.settingsOpen
-                chatWidthRatio: root.chatWidthRatio
-                telemetryWidth: root.telemetryWidth
-                accentColor: root.accentColor
-                frameBorder: root.frameBorder
-                frameRadius: root.frameRadius
-                showDemoFixtures: root.showDemoFixtures
-                showProductSourceTabs: root.showProductSourceTabs
-                showOpenTabInInput: root.showOpenTabInInput
-                showInnerEditorChrome: root.showInnerEditorChrome
-                hostKind: root.hostKind
-                engineTarget: root.engineTarget
-                utilityHeight: root.utilityHeight
-                desktopShell: root.desktopShell
+                objectName: "workspaceSettingsLoader"
+                active: root.keepSettings || root.settingsOpen
+                surfaceUrl: Qt.resolvedUrl("SettingsSurface.qml")
+                surfaceProperties: ({
+                    chatWidthRatio: Qt.binding(function() { return root.chatWidthRatio }),
+                    telemetryWidth: Qt.binding(function() { return root.telemetryWidth }),
+                    accentColor: Qt.binding(function() { return root.accentColor }),
+                    paletteRoles: Qt.binding(function() { return root.paletteRoles }),
+                    frameBorder: Qt.binding(function() { return root.frameBorder }),
+                    frameRadius: Qt.binding(function() { return root.frameRadius }),
+                    showDemoFixtures: Qt.binding(function() { return root.showDemoFixtures }),
+                    showProductSourceTabs: Qt.binding(function() { return root.showProductSourceTabs }),
+                    showOpenTabInInput: Qt.binding(function() { return root.showOpenTabInInput }),
+                    showInnerEditorChrome: Qt.binding(function() { return root.showInnerEditorChrome }),
+                    hostKind: Qt.binding(function() { return root.hostKind }),
+                    engineTarget: Qt.binding(function() { return root.engineTarget }),
+                    utilityHeight: Qt.binding(function() { return root.utilityHeight }),
+                    desktopShell: Qt.binding(function() { return root.desktopShell })
+                })
+                Connections {
+                    target: settingsSurface.item
+                    function onChatWidthRatioChangedByUser(value) {
+                        root.chatWidthRatioRequested(value)
+                    }
 
-                onChatWidthRatioChangedByUser: function(value) {
-                    root.chatWidthRatioRequested(value)
+                    function onTelemetryWidthChangedByUser(value) {
+                        root.telemetryWidthRequested(value)
+                    }
+
+                    function onAccentColorChangedByUser(value) {
+                        root.accentColorRequested(value)
+                    }
+                    function onPaletteRolesChangedByUser(value) {
+                        root.paletteRolesRequested(value)
+                    }
+
+                    function onFrameBorderChangedByUser(value) {
+                        root.frameBorderRequested(value)
+                    }
+
+                    function onFrameRadiusChangedByUser(value) {
+                        root.frameRadiusRequested(value)
+                    }
+
+                    function onDemoVisibilityChangedByUser(value) {
+                        root.demoVisibilityRequested(value)
+                    }
+
+                    function onProductSourceTabsChangedByUser(value) {
+                        root.showProductSourceTabs = value
+                        root.productSourceTabsRequested(value)
+                    }
+
+                    function onShowOpenTabInInputChangedByUser(value) {
+                        root.showOpenTabInInputRequested(value)
+                    }
+
+                    function onShowInnerEditorChromeChangedByUser(value) {
+                        root.showInnerEditorChromeRequested(value)
+                    }
+
+                    function onHostKindChangedByUser(value) {
+                        root.setHostKind(value)
+                    }
+
+                    function onSpawnInstanceRequested() { root.spawnHostInstance() }
+
+                    function onEngineTargetChangedByUser(value) {
+                        root.engineTargetRequested(value)
+                    }
+
+                    function onUtilityHeightChangedByUser(value) {
+                        root.utilityHeightRequested(value)
+                    }
+
+                    function onDesktopShellChangedByUser(value) {
+                        root.desktopShellRequested(value)
+                    }
+
+                    function onCloseRequested() { root.closeSettings() }
                 }
-
-                onTelemetryWidthChangedByUser: function(value) {
-                    root.telemetryWidthRequested(value)
-                }
-
-                onAccentColorChangedByUser: function(value) {
-                    root.accentColorRequested(value)
-                }
-
-                onFrameBorderChangedByUser: function(value) {
-                    root.frameBorderRequested(value)
-                }
-
-                onFrameRadiusChangedByUser: function(value) {
-                    root.frameRadiusRequested(value)
-                }
-
-                onDemoVisibilityChangedByUser: function(value) {
-                    root.demoVisibilityRequested(value)
-                }
-
-                onProductSourceTabsChangedByUser: function(value) {
-                    root.showProductSourceTabs = value
-                    root.productSourceTabsRequested(value)
-                }
-
-                onShowOpenTabInInputChangedByUser: function(value) {
-                    root.showOpenTabInInputRequested(value)
-                }
-
-                onShowInnerEditorChromeChangedByUser: function(value) {
-                    root.showInnerEditorChromeRequested(value)
-                }
-
-                onHostKindChangedByUser: function(value) {
-                    root.setHostKind(value)
-                }
-
-                onSpawnInstanceRequested: root.spawnHostInstance()
-
-                onEngineTargetChangedByUser: function(value) {
-                    root.engineTargetRequested(value)
-                }
-
-                onUtilityHeightChangedByUser: function(value) {
-                    root.utilityHeightRequested(value)
-                }
-
-                onDesktopShellChangedByUser: function(value) {
-                    root.desktopShellRequested(value)
-                }
-
-                onCloseRequested: root.closeSettings()
             }
 
             Item {
@@ -3313,12 +3743,17 @@ Item {
                 }
 
                 Connections {
-                    target: Window.window && Window.window.surfaceHost
-                        ? Window.window.surfaceHost
+                    target: root.Window.window && root.Window.window.surfaceHost
+                        ? root.Window.window.surfaceHost
                         : null
                     ignoreUnknownSignals: true
 
                     function onSiteImportProgress(phase, current, total, extra) {
+                        if (String(phase) === "JOB_STARTED") {
+                            try { root.applySiteJobReply(JSON.parse(String(extra))) }
+                            catch (error) { root.siteImportStatus = "FAIL: SITE job status unavailable" }
+                            return
+                        }
                         var line = String(phase)
                         if (Number(total) > 0)
                             line += " · " + String(current) + "/" + String(total)
@@ -3328,7 +3763,7 @@ Item {
                     }
                 }
 
-                Text {
+                GGText { colorKey: "ui.WorkspaceSurface.11";
                     objectName: "workspaceSiteImportStatus"
                     z: 8
                     anchors.left: parent.left
@@ -3337,9 +3772,11 @@ Item {
                     anchors.top: parent.top
                     height: 18
                     text: root.siteImportStatus
+                    textFormat: Text.PlainText
                     color: root.siteImportStatus.indexOf("FAIL") === 0
-                        ? "#c98989"
-                        : "#8b949e"
+                        || root.siteImportStatus.indexOf("PARTIAL") === 0
+                        ? RuntimeTheme.GGTheme.negative
+                        : RuntimeTheme.GGTheme.dim
                     font.family: "monospace"
                     font.pixelSize: 12
                     elide: Text.ElideMiddle
@@ -3354,9 +3791,9 @@ Item {
                     anchors.right: parent.right
                     height: 18
 
-                    Text {
+                    GGText { colorKey: "ui.WorkspaceSurface.12";
                         text: "EDIT IN CODE"
-                        color: "#c8a97e"
+                        color: RuntimeTheme.GGTheme.accent
                         font.family: "monospace"
                         font.pixelSize: 12
                         MouseArea {
@@ -3366,9 +3803,9 @@ Item {
                         }
                     }
 
-                    Text {
+                    GGText { colorKey: "ui.WorkspaceSurface.13";
                         text: root.sitePreviewRunning ? "STOP PREVIEW" : "PREVIEW"
-                        color: root.sitePreviewRunning ? "#d8dee9" : "#c8a97e"
+                        color: root.sitePreviewRunning ? RuntimeTheme.GGTheme.text : RuntimeTheme.GGTheme.accent
                         font.family: "monospace"
                         font.pixelSize: 12
                         font.bold: root.sitePreviewRunning
@@ -3379,14 +3816,14 @@ Item {
                         }
                     }
 
-                    Text {
+                    GGText { colorKey: "ui.WorkspaceSurface.14";
                         objectName: "workspaceSiteFullscreenButton"
                         text: root.sitePreviewFullscreen
                             ? "EXIT FULLSCREEN"
                             : "FULLSCREEN"
                         color: root.sitePreviewFullscreen
-                            ? "#d8dee9"
-                            : "#c8a97e"
+                            ? RuntimeTheme.GGTheme.text
+                            : RuntimeTheme.GGTheme.accent
                         opacity: root.sitePreviewRunning ? 1.0 : 0.55
                         font.family: "monospace"
                         font.pixelSize: 12
@@ -3398,46 +3835,131 @@ Item {
                         }
                     }
 
-                    Text {
+                    GGText { colorKey: "ui.WorkspaceSurface.15";
                         text: "IMPORT SQL"
-                        color: "#c8a97e"
+                        color: RuntimeTheme.GGTheme.accent
                         font.family: "monospace"
                         font.pixelSize: 12
                         MouseArea {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
+                            enabled: !root.siteImportBusy
                             onClicked: siteSqlDialog.open()
                         }
                     }
 
-                    Text {
+                    GGText { colorKey: "ui.WorkspaceSurface.16";
                         text: "IMPORT ZIP"
-                        color: "#c8a97e"
+                        color: RuntimeTheme.GGTheme.accent
                         font.family: "monospace"
                         font.pixelSize: 12
                         MouseArea {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
+                            enabled: !root.siteImportBusy
                             onClicked: siteZipDialog.open()
                         }
                     }
 
-                    Text {
+                    GGText { colorKey: "ui.WorkspaceSurface.17";
                         text: "IMPORT FOLDER"
-                        color: "#c8a97e"
+                        color: RuntimeTheme.GGTheme.accent
                         font.family: "monospace"
                         font.pixelSize: 12
                         MouseArea {
                             anchors.fill: parent
                             cursorShape: Qt.PointingHandCursor
+                            enabled: !root.siteImportBusy
                             onClicked: siteFolderDialog.open()
+                        }
+                    }
+
+                    GGText { colorKey: "ui.WorkspaceSurface.18";
+                        objectName: "workspaceSiteHealthButton"
+                        text: root.siteImportBusy ? "CANCEL" : "CHECK PHP"
+                        color: RuntimeTheme.GGTheme.accent
+                        font.family: "monospace"
+                        font.pixelSize: 12
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.siteImportBusy ? root.cancelSiteJob() : root.startSiteJob("HEALTH", "")
                         }
                     }
                 }
 
+                GGText { colorKey: "ui.WorkspaceSurface.19";
+                    objectName: "workspaceSiteHealthStatus"
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.topMargin: 21
+                    height: 18
+                    text: root.siteHealthSummary + (root.siteHealthDetail.length ? " · " + root.siteHealthDetail : "")
+                    textFormat: Text.PlainText
+                    font.family: "monospace"
+                    font.pixelSize: 11
+                    color: RuntimeTheme.GGTheme.dim
+                    elide: Text.ElideRight
+                }
+
+                Row {
+                    id: siteVersionRow
+                    anchors.left: parent.left
+                    anchors.top: parent.top
+                    anchors.topMargin: 43
+                    spacing: 8
+                    height: 20
+                    TextField {
+                        id: siteVersionInput
+                        objectName: "workspaceSitePhpVersionInput"
+                        width: 180
+                        height: 20
+                        font.family: "monospace"
+                        font.pixelSize: 11
+                        placeholderText: "PHP version / vendor revision"
+                        color: RuntimeTheme.GGTheme.text
+                        selectByMouse: true
+                        maximumLength: 100
+                        topPadding: 0
+                        bottomPadding: 0
+                        background: Rectangle { color: RuntimeTheme.GGTheme.panel; border.color: "#454545" }
+                        onAccepted: root.assessSitePhpVersion(text)
+                    }
+                    GGText { colorKey: "ui.WorkspaceSurface.20";
+                        objectName: "workspaceSitePhpVersionAssess"
+                        text: "ASSESS"
+                        color: RuntimeTheme.GGTheme.accent
+                        font.family: "monospace"
+                        font.pixelSize: 11
+                        height: 20
+                        verticalAlignment: Text.AlignVCenter
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.assessSitePhpVersion(siteVersionInput.text)
+                        }
+                    }
+                }
+                GGText { colorKey: "ui.WorkspaceSurface.21";
+                    objectName: "workspaceSitePhpVersionResult"
+                    anchors.left: siteVersionRow.right
+                    anchors.leftMargin: 12
+                    anchors.right: parent.right
+                    anchors.top: siteVersionRow.top
+                    height: 20
+                    text: root.siteVersionSummary
+                    textFormat: Text.PlainText
+                    font.family: "monospace"
+                    font.pixelSize: 11
+                    color: RuntimeTheme.GGTheme.dim
+                    elide: Text.ElideRight
+                    verticalAlignment: Text.AlignVCenter
+                }
+
                 Loader {
                     anchors.fill: parent
-                    anchors.topMargin: 22
+                    anchors.topMargin: 68
                     active: siteHost.visible && !root.sitePreviewFullscreen
                     source: active ? root.webPaneSource : ""
                     onLoaded: {
@@ -3457,7 +3979,7 @@ Item {
                 Window {
                     id: sitePreviewFullscreenWindow
                     objectName: "sitePreviewFullscreenWindow"
-                    color: "#161616"
+                    color: RuntimeTheme.GGTheme.panel
                     flags: Qt.FramelessWindowHint
                     visible: false
                     title: "SITE PREVIEW"
@@ -3503,13 +4025,13 @@ Item {
                         height: 24
                         radius: 2
                         color: sitePreviewFullscreenExitMouse.containsMouse
-                            ? "#303030"
-                            : "#181818"
+                            ? RuntimeTheme.GGTheme.selected
+                            : RuntimeTheme.GGTheme.panel
                         opacity: sitePreviewFullscreenHoverZone.containsMouse
                             || sitePreviewFullscreenExitMouse.containsMouse
                             ? 1.0
                             : 0.0
-                        border.color: "#6a6a6a"
+                        border.color: RuntimeTheme.GGTheme.edge
                         border.width: 1
                         z: 11
 
@@ -3517,11 +4039,11 @@ Item {
                             NumberAnimation { duration: 140 }
                         }
 
-                        Text {
+                        GGText { colorKey: "ui.WorkspaceSurface.22";
                             id: sitePreviewFullscreenExitLabel
                             anchors.centerIn: parent
                             text: "EXIT FULLSCREEN"
-                            color: "#e6edf3"
+                            color: RuntimeTheme.GGTheme.bright
                             font.family: "monospace"
                             font.pixelSize: 11
                             font.bold: true
@@ -3550,51 +4072,103 @@ Item {
                 }
             }
 
-            Loader {
+            Loader { property string uiColorScope: "ui.widget.WorkspaceSurface.DeferredSurface.8";
                 id: cryptoPane
                 objectName: "workspaceCryptoPane"
+                property bool hostAttached: false
+                readonly property bool selected: !root.settingsOpen && root.hostKind === "CRYPTO"
+                property bool loadRequested: false
+                property bool retryUsed: false
+                property bool waitingToRetry: false
                 z: 20
                 anchors.fill: parent
-                anchors.bottomMargin: 18
-                active: !root.settingsOpen && root.hostKind === "CRYPTO"
-                visible: active
-                sourceComponent: Component {
+                anchors.bottomMargin: 0
+                // The enclosing workspace is already set up asynchronously.
+                // Finish this child in one pass so a workspace replacement
+                // cannot tear down its context halfway through incubation.
+                active: selected && loadRequested && !waitingToRetry
+                visible: active && hostAttached
+                sourceComponent: cryptoContent
+                Component {
+                    id: cryptoContent
                     CryptoSurface {
-                        objectName: "workspaceCryptoPane"
-                        surfaceHost: root.scratchHost()
                         frameBorder: root.frameBorder
                         frameRadius: root.frameRadius
-                        onWalletLabelChanged: function(label) {
-                            root.cryptoWalletLabel = label
-                            var win = Window.window
-                            if (win)
-                                win.cryptoStatusJson = cryptoPane.item
-                                    ? cryptoPane.item.statusJson
-                                    : win.cryptoStatusJson
-                        }
                     }
+                }
+                function retryLoad() {
+                    if (!selected || retryUsed || status !== Loader.Error)
+                        return
+                    retryUsed = true
+                    waitingToRetry = true
+                    sourceComponent = cryptoContent
+                    Qt.callLater(function() { cryptoPane.waitingToRetry = false })
+                }
+                function applyPendingSection(attaching) {
+                    if ((hostAttached || attaching === true) && active && item && root.pendingCryptoSection) {
+                        item.navigateSpace(root.pendingCryptoSection)
+                        root.pendingCryptoSection = ""
+                    }
+                }
+                function attachHost() {
+                    if (!active || status !== Loader.Ready || !item)
+                        return
+                    if (root.pendingCryptoView) {
+                        item.restoreViewPosition(root.pendingCryptoView)
+                        root.pendingCryptoView = null
+                    }
+                    applyPendingSection(true)
+                    item.surfaceHost = Qt.binding(function() { return root.scratchHost() })
+                    hostAttached = true
+                }
+                onActiveChanged: if (!active) hostAttached = false
+                onSelectedChanged: {
+                    if (selected) {
+                        Qt.callLater(function() { cryptoPane.loadRequested = cryptoPane.selected })
+                    } else {
+                        loadRequested = false
+                        retryUsed = false
+                    }
+                }
+                onStatusChanged: if (status === Loader.Error) Qt.callLater(retryLoad)
+                // Connect the backend after QML has finalized the whole pane.
+                onLoaded: Qt.callLater(attachHost)
+                Connections {
+                    target: cryptoPane.hostAttached ? cryptoPane.item : null
+                    function onWalletLabelChanged(label) {
+                        root.cryptoWalletLabel = label
+                        var win = root.Window.window
+                        if (win)
+                            win.cryptoStatusJson = cryptoPane.item
+                                ? cryptoPane.item.statusJson
+                                : win.cryptoStatusJson
+                    }
+                    function onBrowseRequested(url) { root.openWebTab(url) }
                 }
             }
 
-            Loader {
+            DeferredSurface { property string uiColorScope: "ui.widget.WorkspaceSurface.DeferredSurface.9";
                 id: marketplacePane
                 objectName: "workspaceMarketplacePane"
                 z: 20
                 anchors.fill: parent
-                anchors.bottomMargin: 18
+                anchors.bottomMargin: 0
                 active: !root.settingsOpen && root.hostKind === "MARKETPLACE"
                 visible: active
-                sourceComponent: Component {
-                    MarketplaceSurface {
-                        objectName: "workspaceMarketplacePane"
-                        surfaceHost: root.scratchHost()
-                        frameBorder: root.frameBorder
-                        frameRadius: root.frameRadius
-                    }
+                surfaceUrl: Qt.resolvedUrl("MarketplaceSurface.qml")
+                surfaceProperties: ({
+                    objectName: "workspaceMarketplacePane",
+                    surfaceHost: Qt.binding(function() { return root.scratchHost() }),
+                    frameBorder: Qt.binding(function() { return root.frameBorder }),
+                    frameRadius: Qt.binding(function() { return root.frameRadius })
+                })
+                Connections {
+                    target: marketplacePane.item
+                    function onCryptoRequested(section) { root.openCrypto(section) }
                 }
             }
 
-            Loader {
+            DeferredSurface { property string uiColorScope: "ui.widget.WorkspaceSurface.DeferredSurface.10";
                 id: tmogPane
                 objectName: "workspaceTmogPane"
                 z: 20
@@ -3605,17 +4179,16 @@ Item {
                 anchors.bottomMargin: 18
                 active: !root.settingsOpen && root.hostKind === "TMOG"
                 visible: active
-                sourceComponent: Component {
-                    TmogSurface {
-                        objectName: "workspaceTmogPane"
-                        surfaceHost: root.scratchHost()
-                        frameBorder: root.frameBorder
-                        frameRadius: root.frameRadius
-                    }
-                }
+                surfaceUrl: Qt.resolvedUrl("TmogSurface.qml")
+                surfaceProperties: ({
+                    objectName: "workspaceTmogPane",
+                    surfaceHost: Qt.binding(function() { return root.scratchHost() }),
+                    frameBorder: Qt.binding(function() { return root.frameBorder }),
+                    frameRadius: Qt.binding(function() { return root.frameRadius })
+                })
             }
 
-            Loader {
+            DeferredSurface { property string uiColorScope: "ui.widget.WorkspaceSurface.DeferredSurface.11";
                 id: osintPane
                 objectName: "workspaceOsintPane"
                 z: 20
@@ -3626,49 +4199,49 @@ Item {
                 anchors.bottomMargin: 18
                 active: !root.settingsOpen && root.hostKind === "OSINT"
                 visible: !root.settingsOpen && root.hostKind === "OSINT"
-                sourceComponent: Component {
-                    OsintSurface {
-                        objectName: "workspaceOsintPane"
-                        surfaceHost: root.scratchHost()
-                        frameBorder: root.frameBorder
-                        frameRadius: root.frameRadius
-                        onResearchRequested: function(section) { root.openResearch(section) }
-                    }
+                surfaceUrl: Qt.resolvedUrl("OsintSurface.qml")
+                surfaceProperties: ({
+                    objectName: "workspaceOsintPane",
+                    surfaceHost: Qt.binding(function() { return root.scratchHost() }),
+                    frameBorder: Qt.binding(function() { return root.frameBorder }),
+                    frameRadius: Qt.binding(function() { return root.frameRadius })
+                })
+                Connections {
+                    target: osintPane.item
+                    function onResearchRequested(section) { root.openResearch(section) }
                 }
             }
 
-            Loader {
+            DeferredSurface { property string uiColorScope: "ui.widget.WorkspaceSurface.DeferredSurface.12";
                 id: mediaPane
                 objectName: "workspaceMediaPane"
                 z: 20
                 anchors.fill: parent
                 active: !root.settingsOpen && root.hostKind === "MEDIA"
                 visible: active
-                sourceComponent: Component {
-                    MediaSurface {
-                        objectName: "workspaceMediaPane"
-                        surfaceHost: root.scratchHost()
-                        frameBorder: root.frameBorder
-                        frameRadius: root.frameRadius
-                    }
-                }
+                surfaceUrl: Qt.resolvedUrl("MediaSurface.qml")
+                surfaceProperties: ({
+                    objectName: "workspaceMediaPane",
+                    surfaceHost: Qt.binding(function() { return root.scratchHost() }),
+                    frameBorder: Qt.binding(function() { return root.frameBorder }),
+                    frameRadius: Qt.binding(function() { return root.frameRadius })
+                })
             }
 
-            Loader {
+            DeferredSurface { property string uiColorScope: "ui.widget.WorkspaceSurface.DeferredSurface.13";
                 id: drawPane
                 objectName: "workspaceDrawPane"
                 z: 20
                 anchors.fill: parent
                 active: !root.settingsOpen && root.hostKind === "DRAW"
                 visible: active
-                sourceComponent: Component {
-                    DrawSurface {
-                        objectName: "workspaceDrawPane"
-                        surfaceHost: root.scratchHost()
-                        frameBorder: root.frameBorder
-                        frameRadius: root.frameRadius
-                    }
-                }
+                surfaceUrl: Qt.resolvedUrl("DrawSurface.qml")
+                surfaceProperties: ({
+                    objectName: "workspaceDrawPane",
+                    surfaceHost: Qt.binding(function() { return root.scratchHost() }),
+                    frameBorder: Qt.binding(function() { return root.frameBorder }),
+                    frameRadius: Qt.binding(function() { return root.frameRadius })
+                })
             }
 
             Loader {
@@ -3680,13 +4253,13 @@ Item {
                 anchors.rightMargin: 4
                 anchors.topMargin: 4
                 anchors.bottomMargin: 18
-                // Keep the pane alive when leaving EXT.  Destroying it used
+                // Create EXT on its first visit, then keep it alive. Destroying it used
                 // to spawn a second Blender (default cube) because the sidecar
                 // port was still held by the hidden first process.
-                active: true
+                active: root.keepExternal || root.hostKind === "EXTERNAL"
                 visible: !root.settingsOpen && root.hostKind === "EXTERNAL"
                 sourceComponent: Component {
-                    ExternalSurface {
+                    ExternalSurface { property string uiColorScope: "ui.widget.WorkspaceSurface.ExternalSurface.14";
                         objectName: "workspaceExternalPane"
                         surfaceHost: root.scratchHost()
                         frameBorder: root.frameBorder
@@ -3695,7 +4268,7 @@ Item {
                 }
             }
 
-            Loader {
+            DeferredSurface { property string uiColorScope: "ui.widget.WorkspaceSurface.DeferredSurface.15";
                 id: gameEnginePane
                 objectName: "workspaceGameEnginePane"
                 z: 20
@@ -3709,18 +4282,17 @@ Item {
                 // asset, which lagged the desktop and made props pop in.
                 active: root.keepGameEngine || root.hostKind === "GAME_ENGINE"
                 visible: !root.settingsOpen && root.hostKind === "GAME_ENGINE"
-                sourceComponent: Component {
-                    GameEngineSurface {
-                        objectName: "workspaceGameEnginePane"
-                        surfaceHost: root.scratchHost()
-                        frameBorder: root.frameBorder
-                        frameRadius: root.frameRadius
-                        paneLive: gameEnginePane.visible
-                    }
-                }
+                surfaceUrl: Qt.resolvedUrl("GameEngineSurface.qml")
+                surfaceProperties: ({
+                    objectName: "workspaceGameEnginePane",
+                    surfaceHost: Qt.binding(function() { return root.scratchHost() }),
+                    frameBorder: Qt.binding(function() { return root.frameBorder }),
+                    frameRadius: Qt.binding(function() { return root.frameRadius }),
+                    paneLive: Qt.binding(function() { return gameEnginePane.visible })
+                })
             }
 
-            Loader {
+            DeferredSurface { property string uiColorScope: "ui.widget.WorkspaceSurface.DeferredSurface.16";
                 id: nodePane
                 objectName: "workspaceNodePane"
                 z: 20
@@ -3731,17 +4303,16 @@ Item {
                 anchors.bottomMargin: 18
                 active: !root.settingsOpen && root.hostKind === "NODES"
                 visible: active
-                sourceComponent: Component {
-                    NodeSurface {
-                        objectName: "workspaceNodePane"
-                        surfaceHost: root.scratchHost()
-                        frameBorder: root.frameBorder
-                        frameRadius: root.frameRadius
-                    }
-                }
+                surfaceUrl: Qt.resolvedUrl("NodeSurface.qml")
+                surfaceProperties: ({
+                    objectName: "workspaceNodePane",
+                    surfaceHost: Qt.binding(function() { return root.scratchHost() }),
+                    frameBorder: Qt.binding(function() { return root.frameBorder }),
+                    frameRadius: Qt.binding(function() { return root.frameRadius })
+                })
             }
 
-            Loader {
+            DeferredSurface { property string uiColorScope: "ui.widget.WorkspaceSurface.DeferredSurface.17";
                 id: agentFlowPane
                 objectName: "workspaceAgentFlowPane"
                 z: 20
@@ -3752,17 +4323,16 @@ Item {
                 anchors.bottomMargin: 18
                 active: !root.settingsOpen && root.hostKind === "FLOW"
                 visible: active
-                sourceComponent: Component {
-                    AgentFlowSurface {
-                        objectName: "workspaceAgentFlowPane"
-                        surfaceHost: root.scratchHost()
-                        frameBorder: root.frameBorder
-                        frameRadius: root.frameRadius
-                    }
-                }
+                surfaceUrl: Qt.resolvedUrl("AgentFlowSurface.qml")
+                surfaceProperties: ({
+                    objectName: "workspaceAgentFlowPane",
+                    surfaceHost: Qt.binding(function() { return root.scratchHost() }),
+                    frameBorder: Qt.binding(function() { return root.frameBorder }),
+                    frameRadius: Qt.binding(function() { return root.frameRadius })
+                })
             }
 
-            Loader {
+            DeferredSurface { property string uiColorScope: "ui.widget.WorkspaceSurface.DeferredSurface.18";
                 id: researchPane
                 objectName: "workspaceResearchPane"
                 z: 20
@@ -3773,19 +4343,44 @@ Item {
                 anchors.bottomMargin: 18
                 active: root.keepResearch || root.hostKind === "RESEARCH"
                 visible: !root.settingsOpen && root.hostKind === "RESEARCH"
-                sourceComponent: Component {
-                    ResearchSurface {
-                        objectName: "workspaceResearchPane"
-                        surfaceHost: root.scratchHost()
-                        frameBorder: root.frameBorder
-                        frameRadius: root.frameRadius
-                        onDocumentationRequested: function(url) { root.goBrowse(url) }
-                    }
+                surfaceUrl: Qt.resolvedUrl("ResearchSurface.qml")
+                surfaceProperties: ({
+                    objectName: "workspaceResearchPane",
+                    surfaceHost: Qt.binding(function() { return root.scratchHost() }),
+                    frameBorder: Qt.binding(function() { return root.frameBorder }),
+                    frameRadius: Qt.binding(function() { return root.frameRadius })
+                })
+                Connections {
+                    target: researchPane.item
+                    function onDocumentationRequested(url) { root.goBrowse(url) }
                 }
                 onLoaded: {
                     if (root.pendingResearchSection.length)
                         item.page = root.pendingResearchSection
                     root.pendingResearchSection = ""
+                }
+            }
+
+            DeferredSurface { property string uiColorScope: "ui.widget.WorkspaceSurface.DeferredSurface.19";
+                id: knowledgePane
+                objectName: "workspaceKnowledgeLoader"
+                z: 20
+                anchors.fill: parent
+                anchors.leftMargin: 2
+                anchors.rightMargin: 4
+                anchors.topMargin: 4
+                anchors.bottomMargin: 18
+                active: !root.settingsOpen && root.hostKind === "KNOWLEDGE"
+                visible: active
+                surfaceUrl: Qt.resolvedUrl("KnowledgeSurface.qml")
+                surfaceProperties: ({
+                    surfaceHost: Qt.binding(function() { return root.scratchHost() }),
+                    frameBorder: Qt.binding(function() { return root.frameBorder }),
+                    frameRadius: Qt.binding(function() { return root.frameRadius })
+                })
+                Connections {
+                    target: knowledgePane.item
+                    function onRequestToChat(prompt) { root.knowledgePromptRequested(prompt) }
                 }
             }
 
@@ -3847,20 +4442,63 @@ Item {
                             anchors.fill: parent
                             spacing: 6
 
-                            GgField {
-                                id: tabBrowseBar
-                                objectName: "workspaceWebAddress"
+                            Row {
+                                id: webAddressRow
                                 width: parent.width
                                 height: 26
-                                text: webTab.isCurrent && root.addressTyping
-                                    ? root.addressDraft
-                                    : (
-                                        webTab.sourcePath === "about:blank"
-                                            ? ""
-                                            : webTab.sourcePath
-                                    )
-                                placeholderText: "https://"
-                                onAccepted: root.goBrowse(tabBrowseBar.text)
+                                spacing: 6
+
+                                GgField { property string uiColorScope: "ui.widget.WorkspaceSurface.GgField.20";
+                                    id: tabBrowseBar
+                                    objectName: "workspaceWebAddress"
+                                    width: parent.width - (webBlocker.visible ? webBlocker.width + webBlockerSettings.width + 12 : 0)
+                                    height: parent.height
+                                    text: webTab.isCurrent && root.addressTyping
+                                        ? root.addressDraft
+                                        : (
+                                            webTab.sourcePath === "about:blank"
+                                                ? ""
+                                                : webTab.sourcePath
+                                        )
+                                    placeholderText: "https://"
+                                    onAccepted: root.goBrowse(tabBrowseBar.text)
+                                }
+
+                                GgButton { property string uiColorScope: "ui.control.WorkspaceSurface.1";
+                                    id: webBlocker
+                                    objectName: "workspaceWebBlocker"
+                                    width: 82
+                                    height: parent.height
+                                    readonly property bool engineReady: Boolean(webPaneLoader.item && webPaneLoader.item.blockerReady)
+                                    readonly property bool pageIsWebsite: webTab.sourcePath.indexOf("http://") === 0
+                                        || webTab.sourcePath.indexOf("https://") === 0
+                                    visible: Boolean(webPaneLoader.item && webPaneLoader.item.blockerAvailable)
+                                    enabled: engineReady && pageIsWebsite
+                                    checked: Boolean(webPaneLoader.item && webPaneLoader.item.blockerEnabled)
+                                    text: webPaneLoader.item && webPaneLoader.item.blockerError
+                                        ? "uBO FEL"
+                                        : (!engineReady ? "uBO ..." : (!pageIsWebsite ? "uBO" : (checked ? "uBO PÅ" : "uBO AV")))
+                                    onClicked: webPaneLoader.item.toggleBlocker()
+                                    HoverHandler { id: blockerHover }
+                                    ToolTip.visible: blockerHover.hovered
+                                    ToolTip.text: webPaneLoader.item && webPaneLoader.item.blockerError
+                                        ? webPaneLoader.item.blockerError
+                                        : "uBlock Origin · slå på eller av för den här webbplatsen"
+                                }
+
+                                GgButton { property string uiColorScope: "ui.control.WorkspaceSurface.2";
+                                    id: webBlockerSettings
+                                    objectName: "workspaceWebBlockerSettings"
+                                    width: 30
+                                    height: parent.height
+                                    visible: webBlocker.visible
+                                    enabled: webBlocker.engineReady
+                                    text: "⋯"
+                                    onClicked: webPaneLoader.item.openBlockerSettings()
+                                    HoverHandler { id: blockerSettingsHover }
+                                    ToolTip.visible: blockerSettingsHover.hovered
+                                    ToolTip.text: "uBlock Origin · filter och inställningar"
+                                }
                             }
 
                             Loader {
@@ -3920,7 +4558,7 @@ Item {
                     && root.hostKind === "TERMINAL"
                     && root.currentObjectType === "USER_TERMINAL"
 
-                WorkObject {
+                WorkObject { property string uiColorScope: "ui.widget.WorkspaceSurface.WorkObject.23";
                     anchors.fill: parent
                     fillHost: true
                     objectType: "TERMINAL"
@@ -3943,6 +4581,7 @@ Item {
                     && root.hostKind !== "MARKETPLACE"
                     && root.hostKind !== "TMOG"
                     && root.hostKind !== "OSINT"
+                    && root.hostKind !== "KNOWLEDGE"
                     && root.hostKind !== "QIP"
                     && root.hostKind !== "MEDIA"
                     && root.hostKind !== "DRAW"
@@ -3951,28 +4590,28 @@ Item {
                     && root.hostKind !== "RESEARCH"
                     && root.currentObjectProvenance === "SYNTHETIC_UI_FIXTURE"
 
-                Text {
+                GGText { colorKey: "ui.WorkspaceSurface.23";
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
                     text: root.currentObjectTitle
-                    color: "#e6edf3"
+                    color: RuntimeTheme.GGTheme.bright
                     font.pixelSize: 22
                     font.bold: true
                 }
 
-                Text {
+                GGText { colorKey: "ui.WorkspaceSurface.24";
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
                     text: root.currentObjectType
                         + " · "
                         + root.currentObjectProvenance
                         + " · DEMO / SAMPLE"
-                    color: "#c8a97e"
+                    color: RuntimeTheme.GGTheme.accent
                     font.family: "monospace"
                     font.pixelSize: 12
                 }
 
-                Text {
+                GGText { colorKey: "ui.WorkspaceSurface.25";
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
                     text:
@@ -3980,23 +4619,12 @@ Item {
                         + "for this SAMPLE object.\n"
                         + "Synthetic fixtures remain blocked from real "
                         + "@current context."
-                    color: "#c8cdd4"
+                    color: RuntimeTheme.GGTheme.text
                     wrapMode: Text.WordWrap
                     font.pixelSize: 12
                 }
             }
         }
-    }
-
-    Rectangle {
-        z: 5
-        anchors.left: hostKindFooter.left
-        anchors.leftMargin: -6
-        anchors.bottom: hostKindFooter.bottom
-        width: hostKindFooter.width + 12
-        height: 18
-        color: "#161616"
-        visible: hostKindFooter.width > 0
     }
 
     Row {
@@ -4005,15 +4633,14 @@ Item {
         z: 6
         anchors.left: parent.left
         anchors.leftMargin: 14
-        anchors.bottom: workspaceFrame.bottom
-        anchors.bottomMargin: -7
-        height: 18
+        anchors.verticalCenter: workspaceFrame.bottom
+        height: implicitHeight
         spacing: 0
 
-        Text {
+        GGText { colorKey: "ui.WorkspaceSurface.26";
             objectName: "workspaceKindCODE"
             text: "CODE"
-            color: root.hostKind === "CODE" ? "#d8dee9" : "#a8b0b8"
+            color: root.hostKind === "CODE" ? RuntimeTheme.GGTheme.text : RuntimeTheme.GGTheme.muted
             font.family: "monospace"
             font.pixelSize: 12
             font.bold: root.hostKind === "CODE"
@@ -4025,17 +4652,17 @@ Item {
             }
         }
 
-        Text {
+        GGText { colorKey: "ui.WorkspaceSurface.27";
             text: " | "
-            color: "#a8b0b8"
+            color: RuntimeTheme.GGTheme.muted
             font.family: "monospace"
             font.pixelSize: 12
         }
 
-        Text {
+        GGText { colorKey: "ui.WorkspaceSurface.28";
             objectName: "workspaceKindTERMINAL"
             text: "CMD"
-            color: root.hostKind === "TERMINAL" ? "#d8dee9" : "#a8b0b8"
+            color: root.hostKind === "TERMINAL" ? RuntimeTheme.GGTheme.text : RuntimeTheme.GGTheme.muted
             font.family: "monospace"
             font.pixelSize: 12
             font.bold: root.hostKind === "TERMINAL"
@@ -4047,17 +4674,17 @@ Item {
             }
         }
 
-        Text {
+        GGText { colorKey: "ui.WorkspaceSurface.29";
             text: " | "
-            color: "#a8b0b8"
+            color: RuntimeTheme.GGTheme.muted
             font.family: "monospace"
             font.pixelSize: 12
         }
 
-        Text {
+        GGText { colorKey: "ui.WorkspaceSurface.30";
             objectName: "workspaceKindWEB"
             text: "WEB"
-            color: root.hostKind === "WEB" ? "#d8dee9" : "#a8b0b8"
+            color: root.hostKind === "WEB" ? RuntimeTheme.GGTheme.text : RuntimeTheme.GGTheme.muted
             font.family: "monospace"
             font.pixelSize: 12
             font.bold: root.hostKind === "WEB"
@@ -4069,16 +4696,16 @@ Item {
             }
         }
 
-        Text {
+        GGText { colorKey: "ui.WorkspaceSurface.31";
             text: " | "
-            color: "#a8b0b8"
+            color: RuntimeTheme.GGTheme.muted
             font.family: "monospace"
             font.pixelSize: 12
         }
 
-        Text {
+        GGText { colorKey: "ui.WorkspaceSurface.32";
             text: "EXT"
-            color: root.hostKind === "EXTERNAL" ? "#d8dee9" : "#a8b0b8"
+            color: root.hostKind === "EXTERNAL" ? RuntimeTheme.GGTheme.text : RuntimeTheme.GGTheme.muted
             font.family: "monospace"
             font.pixelSize: 12
             font.bold: root.hostKind === "EXTERNAL"
@@ -4090,17 +4717,17 @@ Item {
             }
         }
 
-        Text {
+        GGText { colorKey: "ui.WorkspaceSurface.33";
             text: " | "
-            color: "#a8b0b8"
+            color: RuntimeTheme.GGTheme.muted
             font.family: "monospace"
             font.pixelSize: 12
         }
 
-        Text {
+        GGText { colorKey: "ui.WorkspaceSurface.34";
             objectName: "workspaceKindSITE"
             text: "SITE"
-            color: root.hostKind === "SITE" ? "#d8dee9" : "#a8b0b8"
+            color: root.hostKind === "SITE" ? RuntimeTheme.GGTheme.text : RuntimeTheme.GGTheme.muted
             font.family: "monospace"
             font.pixelSize: 12
             font.bold: root.hostKind === "SITE"
@@ -4112,16 +4739,17 @@ Item {
             }
         }
 
-        Text {
+        GGText { colorKey: "ui.WorkspaceSurface.35";
             text: " | "
-            color: "#a8b0b8"
+            color: RuntimeTheme.GGTheme.muted
             font.family: "monospace"
             font.pixelSize: 12
         }
 
-        Text {
+        GGText { colorKey: "ui.WorkspaceSurface.36";
+            objectName: "workspaceCryptoTab"
             text: "CRYPTO"
-            color: root.hostKind === "CRYPTO" ? "#d8dee9" : "#a8b0b8"
+            color: root.hostKind === "CRYPTO" ? RuntimeTheme.GGTheme.text : RuntimeTheme.GGTheme.muted
             font.family: "monospace"
             font.pixelSize: 12
             font.bold: root.hostKind === "CRYPTO"
@@ -4133,38 +4761,17 @@ Item {
             }
         }
 
-        Text {
+        GGText { colorKey: "ui.WorkspaceSurface.37";
             text: " | "
-            color: "#a8b0b8"
+            color: RuntimeTheme.GGTheme.muted
             font.family: "monospace"
             font.pixelSize: 12
         }
 
-        Text {
-            text: "MP"
-            color: root.hostKind === "MARKETPLACE" ? "#d8dee9" : "#a8b0b8"
-            font.family: "monospace"
-            font.pixelSize: 12
-            font.bold: root.hostKind === "MARKETPLACE"
-
-            MouseArea {
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.setHostKind("MARKETPLACE")
-            }
-        }
-
-        Text {
-            text: " | "
-            color: "#a8b0b8"
-            font.family: "monospace"
-            font.pixelSize: 12
-        }
-
-        Text {
+        GGText { colorKey: "ui.WorkspaceSurface.38";
             objectName: "workspaceKindTMOG"
             text: "TMOG"
-            color: root.hostKind === "TMOG" ? "#d8dee9" : "#a8b0b8"
+            color: root.hostKind === "TMOG" ? RuntimeTheme.GGTheme.text : RuntimeTheme.GGTheme.muted
             font.family: "monospace"
             font.pixelSize: 12
             font.bold: root.hostKind === "TMOG"
@@ -4176,17 +4783,17 @@ Item {
             }
         }
 
-        Text {
+        GGText { colorKey: "ui.WorkspaceSurface.39";
             text: " | "
-            color: "#a8b0b8"
+            color: RuntimeTheme.GGTheme.muted
             font.family: "monospace"
             font.pixelSize: 12
         }
 
-        Text {
+        GGText { colorKey: "ui.WorkspaceSurface.40";
             objectName: "workspaceKindOSINT"
             text: "OSINT"
-            color: root.hostKind === "OSINT" ? "#d8dee9" : "#a8b0b8"
+            color: root.hostKind === "OSINT" ? RuntimeTheme.GGTheme.text : RuntimeTheme.GGTheme.muted
             font.family: "monospace"
             font.pixelSize: 12
             font.bold: root.hostKind === "OSINT"
@@ -4198,17 +4805,38 @@ Item {
             }
         }
 
-        Text {
+        GGText { colorKey: "ui.WorkspaceSurface.41";
             text: " | "
-            color: "#a8b0b8"
+            color: RuntimeTheme.GGTheme.muted
             font.family: "monospace"
             font.pixelSize: 12
         }
 
-        Text {
+        GGText { colorKey: "ui.WorkspaceSurface.42";
+            objectName: "workspaceKindKnowledge"
+            text: "KNOWLEDGE"
+            color: root.hostKind === "KNOWLEDGE" ? RuntimeTheme.GGTheme.text : RuntimeTheme.GGTheme.muted
+            font.family: "monospace"
+            font.pixelSize: 12
+            font.bold: root.hostKind === "KNOWLEDGE"
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.setHostKind("KNOWLEDGE")
+            }
+        }
+
+        GGText { colorKey: "ui.WorkspaceSurface.43";
+            text: " | "
+            color: RuntimeTheme.GGTheme.muted
+            font.family: "monospace"
+            font.pixelSize: 12
+        }
+
+        GGText { colorKey: "ui.WorkspaceSurface.44";
             objectName: "workspaceKindResearch"
             text: "RESEARCH"
-            color: root.hostKind === "RESEARCH" ? "#d8dee9" : "#a8b0b8"
+            color: root.hostKind === "RESEARCH" ? RuntimeTheme.GGTheme.text : RuntimeTheme.GGTheme.muted
             font.family: "monospace"
             font.pixelSize: 12
             font.bold: root.hostKind === "RESEARCH"
@@ -4220,16 +4848,16 @@ Item {
             }
         }
 
-        Text {
+        GGText { colorKey: "ui.WorkspaceSurface.45";
             text: " | "
-            color: "#a8b0b8"
+            color: RuntimeTheme.GGTheme.muted
             font.family: "monospace"
             font.pixelSize: 12
         }
 
-        Text {
+        GGText { colorKey: "ui.WorkspaceSurface.46";
             text: "MEDIA"
-            color: root.hostKind === "MEDIA" ? "#d8dee9" : "#a8b0b8"
+            color: root.hostKind === "MEDIA" ? RuntimeTheme.GGTheme.text : RuntimeTheme.GGTheme.muted
             font.family: "monospace"
             font.pixelSize: 12
             font.bold: root.hostKind === "MEDIA"
@@ -4241,16 +4869,16 @@ Item {
             }
         }
 
-        Text {
+        GGText { colorKey: "ui.WorkspaceSurface.47";
             text: " | "
-            color: "#a8b0b8"
+            color: RuntimeTheme.GGTheme.muted
             font.family: "monospace"
             font.pixelSize: 12
         }
 
-        Text {
+        GGText { colorKey: "ui.WorkspaceSurface.48";
             text: "DRAW"
-            color: root.hostKind === "DRAW" ? "#d8dee9" : "#a8b0b8"
+            color: root.hostKind === "DRAW" ? RuntimeTheme.GGTheme.text : RuntimeTheme.GGTheme.muted
             font.family: "monospace"
             font.pixelSize: 12
             font.bold: root.hostKind === "DRAW"
@@ -4262,17 +4890,17 @@ Item {
             }
         }
 
-        Text {
+        GGText { colorKey: "ui.WorkspaceSurface.49";
             text: " | "
-            color: "#a8b0b8"
+            color: RuntimeTheme.GGTheme.muted
             font.family: "monospace"
             font.pixelSize: 12
         }
 
-        Text {
+        GGText { colorKey: "ui.WorkspaceSurface.50";
             objectName: "workspaceKindGameEngine"
             text: "GAME ENGINE"
-            color: root.hostKind === "GAME_ENGINE" ? "#d8dee9" : "#a8b0b8"
+            color: root.hostKind === "GAME_ENGINE" ? RuntimeTheme.GGTheme.text : RuntimeTheme.GGTheme.muted
             font.family: "monospace"
             font.pixelSize: 12
             font.bold: root.hostKind === "GAME_ENGINE"
@@ -4284,17 +4912,17 @@ Item {
             }
         }
 
-        Text {
+        GGText { colorKey: "ui.WorkspaceSurface.51";
             text: " | "
-            color: "#a8b0b8"
+            color: RuntimeTheme.GGTheme.muted
             font.family: "monospace"
             font.pixelSize: 12
         }
 
-        Text {
+        GGText { colorKey: "ui.WorkspaceSurface.52";
             objectName: "workspaceKindNodes"
             text: "NODES"
-            color: root.hostKind === "NODES" ? "#d8dee9" : "#a8b0b8"
+            color: root.hostKind === "NODES" ? RuntimeTheme.GGTheme.text : RuntimeTheme.GGTheme.muted
             font.family: "monospace"
             font.pixelSize: 12
             font.bold: root.hostKind === "NODES"
@@ -4306,17 +4934,17 @@ Item {
             }
         }
 
-        Text {
+        GGText { colorKey: "ui.WorkspaceSurface.53";
             text: " | "
-            color: "#a8b0b8"
+            color: RuntimeTheme.GGTheme.muted
             font.family: "monospace"
             font.pixelSize: 12
         }
 
-        Text {
+        GGText { colorKey: "ui.WorkspaceSurface.54";
             objectName: "workspaceKindFlow"
             text: "FLOW"
-            color: root.hostKind === "FLOW" ? "#d8dee9" : "#a8b0b8"
+            color: root.hostKind === "FLOW" ? RuntimeTheme.GGTheme.text : RuntimeTheme.GGTheme.muted
             font.family: "monospace"
             font.pixelSize: 12
             font.bold: root.hostKind === "FLOW"

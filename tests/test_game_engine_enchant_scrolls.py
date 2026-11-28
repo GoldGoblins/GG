@@ -39,7 +39,7 @@ def craft(runtime,key):
 
 def main():
     app=QGuiApplication.instance() or QGuiApplication([])
-    js=QJSEngine();v=js.evaluate((ROOT/'qml/game/WorldFx.js').read_text().replace('.pragma library',''))
+    js=QJSEngine();v=js.evaluate((ROOT/'qml/components/engine/WorldFx.js').read_text().replace('.pragma library',''))
     assert not v.isError(),v.toString()
     assert js.evaluate('JSON.stringify(ENCHANT_CHOICES)').toString()==json.dumps(enchants.visual_catalog(),separators=(',',':'))
     assert len(enchants.CATALOG)==21

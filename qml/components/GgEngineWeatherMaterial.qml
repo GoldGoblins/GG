@@ -3,7 +3,7 @@ import QtQuick3D
 CustomMaterial {
     property bool uTrilinear: true
     property int uMipCount: 0
-    property TextureInput uMipTable: TextureInput { texture: Texture { source:Qt.resolvedUrl("../game/framexml/white.png");minFilter:Texture.Nearest;magFilter:Texture.Nearest } }
+    property TextureInput uMipTable: TextureInput { texture: Texture { source:Qt.resolvedUrl("engine/white.png");minFilter:Texture.Nearest;magFilter:Texture.Nearest } }
     objectName: "engineOriginalWeatherMaterial"
     property int uLayer: 0
     property real uFarClip: 0
@@ -11,7 +11,7 @@ CustomMaterial {
     property bool uSceneFog: false
     property real uFogNear: 100000
     property real uFogFar: 100001
-    property TextureInput uTexture: TextureInput { texture: Texture { source:Qt.resolvedUrl("../game/framexml/white.png") } }
+    property TextureInput uTexture: TextureInput { texture: Texture { source:Qt.resolvedUrl("engine/white.png") } }
     shadingMode: CustomMaterial.Unshaded
     cullMode: Material.NoCulling
     depthDrawMode: Material.NeverDepthDraw

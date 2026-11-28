@@ -23,7 +23,7 @@ def catalog():
         return {'schema':'gg.world-places.v1','planet_id':'','map_revision':0,
                 'revision':0,'coordinates':'metres','places':[],'residents':[],
                 'objects':[],'roads':[]}
-    document=json.loads(SOURCE.read_text())
+    document=json.loads(SOURCE.read_text(encoding='utf-8'))
     if document['schema']!='gg.world-places.v1':raise ValueError('invalid world places')
     return document
 

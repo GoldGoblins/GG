@@ -17,6 +17,7 @@ import unittest
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT))
 from backend import game_engine_native_physics as physics
+from backend.platform_support import native_directory, native_library_name
 
 
 def floor(world):
@@ -27,7 +28,7 @@ def floor(world):
 class NativePhysicsTests(unittest.TestCase):
     def test_compiled_probe_and_unmodified_upstream(self):
         self.assertTrue(physics.capabilities()["available"])
-        result = subprocess.run([str(PROJECT / "backend/native/linux-x86_64/gg_physics_probe")],
+        result = subprocess.run([str(native_directory(PROJECT) / ("gg_physics_probe.exe" if os.name=='nt' else "gg_physics_probe"))],
                                 capture_output=True, text=True, check=True, timeout=20)
         self.assertEqual(json.loads(result.stdout)["status"], "PASS")
         root = PROJECT / "native/physics/third_party/box3d"
@@ -226,18 +227,21 @@ class NativePhysicsTests(unittest.TestCase):
 
     def test_relocatable_offline_backend(self):
         import importlib.util
-        spec=importlib.util.spec_from_file_location('physics_packager',PROJECT/'tools/package_gg_game_release.py')
+        package_script=PROJECT/'tools/package_gg_game_release.py'
+        spec=importlib.util.spec_from_file_location('physics_packager',package_script if package_script.is_file() else PROJECT/'packaging/catalog.py')
         packager=importlib.util.module_from_spec(spec);spec.loader.exec_module(packager)
-        packaged={p.relative_to(PROJECT).as_posix() for p in packager.package_files()}
+        packaged=({p.relative_to(PROJECT).as_posix() for p in packager.package_files()} if package_script.is_file()
+                  else set(packager.selected_paths(PROJECT)))
+        native=native_directory(PROJECT).relative_to(PROJECT).as_posix()
         self.assertTrue({'backend/game_engine_native_physics.py','backend/game_engine_rigid_physics.py',
-                         'backend/native/linux-x86_64/libgg_physics.so','backend/native/linux-x86_64/physics-build.json',
+                         native+'/'+native_library_name('gg_physics'),native+'/physics-build.json',
                          'native/physics/gg_physics.cpp','native/physics/gg_physics.h',
                          'native/physics/third_party/box3d/provenance.json','backend/licenses/box3d-MIT.txt'}<=packaged)
         with tempfile.TemporaryDirectory(prefix="gg-physics-relocation-") as temporary:
             root=Path(temporary)
             shutil.copytree(PROJECT/'native/physics',root/'native/physics')
-            for name in ('backend/game_engine_native_physics.py','backend/native/linux-x86_64/libgg_physics.so',
-                         'backend/native/linux-x86_64/physics-build.json'):
+            for name in ('backend/game_engine_native_physics.py','backend/platform_support.py','backend/application_paths.py',
+                         native+'/'+native_library_name('gg_physics'),native+'/physics-build.json'):
                 target=root/name;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(PROJECT/name,target)
             code="import sys;sys.path.insert(0,sys.argv[1]);from backend.game_engine_native_physics import PhysicsWorld;w=PhysicsWorld();b=w.create_body(shape={'kind':'SPHERE'});w.step();assert w.state(b)['position'][1]<0;w.close();print('PASS')"
             result=subprocess.run([sys.executable,'-I','-c',code,str(root)],capture_output=True,text=True,check=True,timeout=20)

@@ -5,13 +5,14 @@ Cancellation terminates the isolated worker and invalidates its generation.
 No automatic credential lookup, reconnect, network target or secret persistence.
 """
 import copy,hashlib,json,os,sys,threading,time
+from backend.platform_support import native_directory, native_library_name
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from PySide6.QtCore import QObject,Property,Signal,Slot,QTimer,QCoreApplication
 from backend.game_engine_adapter_assets import PROJECT
 from backend.game_engine_adapter_transport import BoundedWorker
 
-NATIVE=PROJECT/'backend/native/linux-x86_64'
+NATIVE=native_directory(PROJECT)
 
 def available():
     try:
@@ -20,7 +21,7 @@ def available():
         for path in sorted(root.rglob('*')):
             if path.is_file() and path.suffix in ('.rs','.h','.toml','.lock'):
                 digest.update(path.relative_to(root).as_posix().encode());digest.update(path.read_bytes())
-        return receipt['abi']==1 and receipt['source_sha256']==digest.hexdigest() and receipt['binary_sha256']==hashlib.sha256((NATIVE/'libgg_engine_client.so').read_bytes()).hexdigest()
+        return receipt['abi']==1 and receipt['source_sha256']==digest.hexdigest() and receipt['binary_sha256']==hashlib.sha256((NATIVE/native_library_name('gg_engine_client')).read_bytes()).hexdigest()
     except (OSError,ValueError,KeyError):return False
 
 class NativeClient(BoundedWorker):
@@ -29,7 +30,7 @@ class NativeClient(BoundedWorker):
         env=os.environ.copy();env['PYTHONDONTWRITEBYTECODE']='1'
         # The client takes credentials only in a submitted in-memory request.
         for key in ('WOW_USER','WOW_PASS'):env.pop(key,None)
-        self._start_worker([sys.executable,'-B',str(PROJECT/'backend/game_engine_adapter_client_worker.py'),str(NATIVE/'libgg_engine_client.so')],env)
+        self._start_worker([sys.executable,'-B',str(PROJECT/'backend/game_engine_adapter_client_worker.py'),str(NATIVE/native_library_name('gg_engine_client'))],env)
         self.request('ping',timeout=3)
 
 class GgEngineClient(QObject):

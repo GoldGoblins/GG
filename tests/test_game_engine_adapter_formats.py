@@ -98,12 +98,25 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(self.reader.request('ping'),{'abi':1})
     def test_root_escape_and_symlink_rejected(self):
         with tempfile.TemporaryDirectory(prefix='gg-outside-assets-') as outer:
-            path=Path(outer)/'outside.blp';path.write_bytes(fixtures.blp());link=self.root/'escape.blp';link.symlink_to(path)
+            path=Path(outer)/'outside.blp';path.write_bytes(fixtures.blp())
+            if os.name=='nt':
+                from backend.application_paths import expose_directory
+                expose_directory(self.root/'escape',Path(outer))
+                link=self.root/'escape/outside.blp'
+            else:
+                link=self.root/'escape.blp';link.symlink_to(path)
             for candidate in (path,link):
                 with self.subTest(path=candidate),self.assertRaisesRegex(ValueError,'outside'):self.reader.decode(candidate)
             with self.assertRaises(ValueError):asset_path(link)
     def test_worker_deadline_preserves_parent(self):
-        worker=NativeFormats(self.root);os.kill(worker.process.pid,signal.SIGSTOP);started=time.monotonic()
+        worker=NativeFormats(self.root)
+        if os.name=='nt':
+            import psutil
+            process=psutil.Process(worker.process.pid)
+            for child in reversed(process.children(recursive=True)):child.suspend()
+            process.suspend()
+        else:os.kill(worker.process.pid,signal.SIGSTOP)
+        started=time.monotonic()
         try:
             with self.assertRaises(TimeoutError):worker.request('ping',timeout=.05)
             self.assertTrue(worker.closed);self.assertIsNotNone(worker.process.returncode);self.assertLess(time.monotonic()-started,2)
@@ -140,6 +153,7 @@ class FormatTests(unittest.TestCase):
     def test_case_insensitive_extensionless_paths_and_qt_texture(self):
         fixtures.write_preview_assets(self.root);relative=self.root.relative_to(PROJECT/'qml').as_posix()
         self.assertEqual(texture_path(relative.upper()+'/GOLD'),self.root/'gold.blp')
+        self.assertEqual(asset_path((self.root/'gold.blp').as_uri()),self.root/'gold.blp')
         from backend.game_engine_adapter_canvas import GgEngineCanvas
         class Runtime:lua=None
         parent=QQuickItem();parent.setWidth(64);parent.setHeight(64);canvas=GgEngineCanvas(Runtime(),parent);self.addCleanup(canvas.close)

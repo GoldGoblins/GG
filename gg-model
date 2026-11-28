@@ -26,5 +26,8 @@ def main() -> int:
         return 1
 
 
+from backend.platform_support import configure_stdio
+configure_stdio()
+
 if __name__ == "__main__":
     raise SystemExit(main())

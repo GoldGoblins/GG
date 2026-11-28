@@ -5,7 +5,8 @@ description: Visually observe GG AI DESKTOP, Blender EXT or a video URL while wo
 
 # GG live eyes
 
-The screen is captured at **up to 25 fps**. Model interpretation is tool-driven;
+The screen is captured at **up to 25 fps**. Windows uses short on-demand
+observations; Linux can keep a bounded capture service. Model interpretation is tool-driven;
 capture speed is not reasoning speed. Motion previews occupy a ring of up to
 six seconds, limited to 32 MiB of image data; detailed screens can shorten that
 window. A single latest RGB detail frame uses at most another 32 MiB; native
@@ -19,7 +20,7 @@ MCP image delivery also starts the existing Codex bitmap-history guard for its
 own home. That removes selected image payloads from durable rollouts after
 delivery; do not describe this as a guarantee that Codex never writes them.
 
-## Screen observation
+## Window and screen observation
 
 Use the `gg-eyes` MCP tools when connected. The same tools are callable here:
 
@@ -31,6 +32,60 @@ python3 -B gg-eyes clip --seconds 2 --fps 25
 python3 -B gg-eyes stop
 ```
 
+### Windows
+
+Run `gg-eyes.cmd` from the workspace (the `python3` Windows Store alias may
+not be a Python installation). `frame` and `clip --seconds 2 --fps 25` default
+to GG's own window, including when other apps cover it. This uses the installed
+Qt Windows.Graphics.Capture backend in a hidden, short-lived worker, without
+asking the app's UI thread to render. `--target screen` explicitly selects the
+primary screen through Win32/Pillow instead. There is no silent screen fallback.
+The worker has a 256 MiB process memory
+limit and an eight-second request deadline; a timeout stops only that helper
+and its descendants. The app's Qt UI is never asked to render a screenshot.
+The preview is at most 960×540, the JPEG ring at most 32 MiB / six seconds,
+and no image files or background capture service are created.
+Use this Windows path for observations. `gg-desk snapshot --visual` still
+uses synchronous Qt capture and is not the Windows eyes provider.
+
+Windows CLI images return an MCP-style `content` JSON envelope directly over
+stdout. Parse that result inside a tool adapter and display each image block
+with `image(...)`; print only the text metadata, never the base64 payload.
+Do not pass this output to a disk image file. MCP also delivers images directly.
+`start` reports `ready`, not `live`. During a request, `status` reports
+`capturing`; the app shows **ÖGON · FÅNGAR**. After a successful request it shows
+**ÖGON · NYSS** for three seconds (`observed`), then `off`. This short cue makes
+single-frame observations visible without pretending a capture daemon is live.
+Current fps/frame age are cleared after completion; explicitly named last-
+observation fields describe the completed request. A failed request briefly
+shows `error`. The stop control cancels active Windows screen workers and clears
+the cue; stopped requests cannot publish a late success.
+The desktop and CLI share at most 16 KiB of activity metadata in a named Windows
+RAM mapping. It contains no images, URLs or credentials and creates no image
+file or background capture service. The Windows video decoder workflow below
+also publishes activity as **ÖGON · VIDEO**; stop cancels its owned resolver/
+decoder. It is distinct from desktop screen capture and does not imply audio
+analysis or a continuously watched screen.
+A delivered observation reports its actual fps,
+coverage, gaps and capture timestamps. On Windows `--age` is unsupported since
+no frames survive the request. Inspect chronological clip sheets, or request a
+fresh detail frame instead.
+
+Both `frame` and `clip` accept `--region X Y WIDTH HEIGHT` on Windows. These
+are physical pixels of the selected target, selected from an inspected full frame.
+GG-window images return `image_to_window` mapping directly to GG's logical
+client coordinates for its existing yellow pointer and virtual keyboard.
+Capture does not activate GG or move the physical mouse. Keep `gg-desk` input
+inside GG; use `gg-web` for its embedded page content. A minimized, replaced
+or ambiguous GG window fails clearly. Native embedded-child coverage must be
+verified visually for the surface being used. Static windows may produce fewer
+new frames than requested; inspect actual coverage rather than assuming 25 fps.
+Use a region to make moving details readable in the clip sheets. `frame --crop`
+still crops the returned image. The optional region is Windows-specific; omit
+it for Linux captures. Stop/end the observation workflow when the task ends.
+
+### Linux
+
 On this authorized KDE workstation, GG's dedicated native capture executable
 connects directly to the same bound screen. Reuse it during the approved task;
 do not ask the user to reapprove ordinary observations. Status reports
@@ -38,7 +93,7 @@ do not ask the user to reapprove ordinary observations. Status reports
 survives an app restart and retains its bounded RAM buffers and expiry limits.
 Other environments can use the visible portal selector. Report actual provider
 state; an installed helper or a start request alone does not prove a live image.
-The CLI returns image paths on **tmpfs**; open them with the image tool. MCP
+The Linux CLI returns image paths on **tmpfs**; open them with the image tool. MCP
 returns images directly. Do not print base64 into chat or copy RAM images into
 the repository, ordinary temporary directories or research archives.
 
@@ -56,7 +111,8 @@ The default latest frame uses native resolution, capped at 4096×2160. Motion
 frames, including `frame --age SECONDS`, are smaller previews. Crop coordinates
 refer to the requested frame's pixels, not to the preview's pixels by default.
 For pixel details crop the latest native frame rather than enlarging a preview.
-Use the returned `image_to_monitor` mapping when available; convert source size
+On Windows GG-window images use `image_to_window` directly. On screen images,
+use the returned `image_to_monitor` mapping when available; convert source size
 and monitor position and subtract the app window origin before driving the
 approved visible `gg-desk` mouse/keyboard. An image does not prove
 mesh integrity, correct weights, UVs, or animation data; inspect those directly

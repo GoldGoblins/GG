@@ -8,6 +8,21 @@ executable, argv vector, shell command, network target, or authority grant.
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from backend.platform_files import (
+    mode_matches,
+    owned_by_current_user,
+    set_private_mode,
+)
+from backend.platform_support import (
+    private_runtime_root,
+)
+
+
 import json
 import os
 import stat
@@ -26,6 +41,8 @@ except ImportError:
     import autonomy_contract as contract  # type: ignore
 
 MODEL_REQUEST_SCHEMA = "gg.workbench.autonomy-model-request.v1"
+from backend.local_ai_platform import adapt_model_runner
+base = adapt_model_runner(base)
 MODEL_REQUEST_FIELDS = frozenset(
     ("schema", "request_id", "task_id", "goal", "target_text", "diagnostic", "attempt")
 )
@@ -132,7 +149,7 @@ def validate_model_request(value: Any) -> dict[str, Any]:
 
 def _safe_request_path(raw: str) -> Path:
     path = Path(raw)
-    runtime = Path(f"/run/user/{os.getuid()}").resolve(strict=True)
+    runtime = private_runtime_root()
     if path.parent.resolve(strict=True) != runtime:
         raise AutonomyModelError("MODEL_REQUEST_PARENT_INVALID")
     if path.is_symlink() or not path.is_file():
@@ -140,7 +157,7 @@ def _safe_request_path(raw: str) -> Path:
     if not path.name.startswith("gg-autonomy-model-request."):
         raise AutonomyModelError("MODEL_REQUEST_NAME_INVALID")
     info = path.stat()
-    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
+    if not owned_by_current_user(path) or not mode_matches(path, 0o600):
         raise AutonomyModelError("MODEL_REQUEST_OWNER_MODE_INVALID")
     return path
 
@@ -431,9 +448,7 @@ def run_selfdev_semantic_prompt(
     str,
 ]:
     """Create evidence and run one selfdev semantic inference."""
-    runtime = Path(
-        f"/run/user/{os.getuid()}"
-    ).resolve(strict=True)
+    runtime = private_runtime_root()
 
     nonce = os.urandom(12).hex()
 
@@ -517,7 +532,6 @@ def build_prompt(request: dict[str, Any]) -> str:
         'Välj OLD som förekommer exakt en gång och NEW som är den minsta \nFör just denna verifiering är replacement-fälten redan bundna. OLD-fältets hela innehåll måste vara exakt: implicitHeight: 92. NEW-fältets hela innehåll måste vara exakt: implicitHeight: 93. HYPOTHESIS och WHY får inte innehålla extra fältetiketter såsom HYPOTHESIS:, OLD:, NEW:, WHY: eller REASON:. Skriv inga extra OLD/NEW/REASON-fält inne i något fält. Använd endast de fyra strukturella fälten HYPOTHESIS, OLD, NEW och WHY och avsluta med GG_MODEL_RUNNER_OK.'
         "rimliga ändringen mot målet. Svara endast i det grammar-bundna formatet."
     )
-
 
 
 def execute_semantic_transport(
@@ -635,9 +649,7 @@ def run_semantic_prompt(
     str,
 ]:
     """Create canonical evidence/render state and run the shared semantic transport."""
-    runtime = Path(
-        f"/run/user/{os.getuid()}"
-    ).resolve(
+    runtime = private_runtime_root().resolve(
         strict=True
     )
 
@@ -792,7 +804,6 @@ def execute(
     )
 
     return 0
-
 
 
 def selftest() -> int:

@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
+from backend.platform_support import file_locks as fcntl
 import json
 import os
 from pathlib import Path
 import re
-import resource
+try:
+    import resource
+except ImportError:
+    resource = None
 import signal
 import subprocess
 import sys
@@ -16,6 +19,9 @@ import threading
 import uuid
 
 from backend import game_workflow_common as common, game_workflows
+from backend.platform_support import host_environment, terminate_process_tree
+from backend.platform_process import background_options, process_arguments, apply_windows_worker_limits
+from backend.platform_files import is_link
 
 PROJECT = Path(__file__).resolve().parents[1]
 TIMEOUT = 60
@@ -27,7 +33,7 @@ def _folder(job_id: str):
     if not re.fullmatch(r"[0-9a-f]{32}", str(job_id)):
         raise ValueError("INVALID_WORKFLOW_JOB")
     path = common.ROOT / "jobs" / job_id
-    if path.is_symlink():
+    if is_link(path):
         raise ValueError("INVALID_WORKFLOW_JOB")
     return path
 
@@ -35,8 +41,8 @@ def _folder(job_id: str):
 def _alive(value):
     try:
         pid = int(value.get("pid", 0))
-        command = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
-        return b"backend.game_workflow_jobs" in command and value["job_id"].encode() in command
+        command = process_arguments(pid)
+        return "backend.game_workflow_jobs" in command and value["job_id"] in command
     except (ValueError, OSError, KeyError):
         return False
 
@@ -52,13 +58,27 @@ def status(job_id: str):
                 state["pid"] = pid_record["pid"]
             if time.time() - state["created"] > TIMEOUT + 5:
                 if _alive(state):
-                    os.killpg(state["pid"], signal.SIGKILL)
+                    terminate_process_tree(state["pid"], force=True)
                 state.update(status="ERROR", reason="WORKFLOW_TIMEOUT")
                 common.write_json(folder / "state.json", state)
             elif not _alive(state) and time.time() - state["created"] > 3:
-                state.update(status="ERROR", reason="WORKFLOW_WORKER_STOPPED")
-                common.write_json(folder / "state.json", state)
-        if state["status"] == "COMPLETE":
+                # The worker may have finished between our first state read
+                # and the process check. Never overwrite its terminal result.
+                _, latest, _ = common.read_json(folder / "state.json")
+                state = latest
+                if state['status'] in BUSY:
+                    if (folder / 'result.json').is_file():
+                        # The result is atomically persisted before the final
+                        # status. Recover that committed outcome after a crash
+                        # or a process-exit observation in this short window.
+                        _, result, _ = common.read_json(folder / 'result.json')
+                        state.update(status='ERROR' if result.get('status') == 'ERROR' else 'COMPLETE')
+                        if state['status'] == 'ERROR':
+                            state['reason'] = result.get('reason', 'WORKFLOW_OPERATION_FAILED')
+                    else:
+                        state.update(status="ERROR", reason="WORKFLOW_WORKER_STOPPED")
+                    common.write_json(folder / "state.json", state)
+        if state["status"] == "COMPLETE" or (state["status"] == "ERROR" and (folder / 'result.json').is_file()):
             _, result, _ = common.read_json(folder / "result.json")
             state["result"] = result
         return state
@@ -68,6 +88,8 @@ def status(job_id: str):
 
 def start(operation: str, payload: dict):
     try:
+        if resource is None and os.name != "nt":
+            raise ValueError("GAME_WORKFLOW_WINDOWS_RESOURCE_LIMITS_UNAVAILABLE")
         if operation not in game_workflows.OPERATIONS or not isinstance(payload, dict):
             raise ValueError("UNKNOWN_GAME_WORKFLOW_OPERATION")
         payload = dict(payload)
@@ -85,20 +107,24 @@ def start(operation: str, payload: dict):
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         with (root / ".admission").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            folders = sorted((p for p in root.iterdir() if p.is_dir() and not p.is_symlink() and re.fullmatch(r"[0-9a-f]{32}", p.name)), key=lambda p: p.stat().st_mtime, reverse=True)
+            folders = sorted((p for p in root.iterdir() if p.is_dir() and not is_link(p)
+                              and re.fullmatch(r"[0-9a-f]{32}", p.name)),
+                             key=lambda p: p.stat().st_mtime, reverse=True)
             for folder in folders:
                 if status(folder.name).get("status") in BUSY:
                     raise ValueError("GAME_WORKFLOW_ALREADY_RUNNING")
             import shutil
             for folder in folders[MAX_JOBS - 1:]:
+                if not folder.resolve().is_relative_to(root.resolve()):
+                    raise ValueError('INVALID_WORKFLOW_JOB')
                 shutil.rmtree(folder)
             job_id = uuid.uuid4().hex
             folder = _folder(job_id)
             state = {"job_id": job_id, "status": "QUEUED", "operation": operation, "created": time.time()}
             common.write_json(folder / "request.json", {"operation": operation, "payload": payload})
             common.write_json(folder / "state.json", state)
-            env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONPATH": str(PROJECT), "PYTHONDONTWRITEBYTECODE": "1",
-                   "GG_GAME_WORKFLOWS_ROOT": str(common.ROOT)}
+            env = host_environment({"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONPATH": str(PROJECT), "PYTHONDONTWRITEBYTECODE": "1",
+                   "GG_GAME_WORKFLOWS_ROOT": str(common.ROOT)})
             if operation == "scene_measure":
                 for name in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "QT_QPA_PLATFORM", "QSG_RHI_BACKEND"):
                     if name in os.environ:
@@ -108,7 +134,7 @@ def start(operation: str, payload: dict):
             env.update(GG_RESEARCH_JOBS_ROOT=str(research_jobs.ROOT), GG_RESEARCH_TOOLS_ROOT=str(research_lab.TOOLS_ROOT), GG_RESEARCH_DESK_ROOT=str(research_desk.ROOT))
             process = subprocess.Popen([sys.executable, "-B", "-m", "backend.game_workflow_jobs", "--worker", job_id],
                                        cwd=PROJECT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                       stderr=subprocess.DEVNULL, start_new_session=True)
+                                       stderr=subprocess.DEVNULL, **background_options())
             threading.Thread(target=process.wait, daemon=True, name="gg-game-workflow-reaper").start()
             common.write_json(folder / "pid.json", {"pid": process.pid})
             return state
@@ -120,13 +146,44 @@ def cancel(job_id: str):
     state = status(job_id)
     if state.get("status") in BUSY:
         if _alive(state):
-            os.killpg(state["pid"], signal.SIGKILL)
+            terminate_process_tree(state["pid"], force=True)
         state.update(status="CANCELLED", reason="USER_CANCELLED")
         common.write_json(_folder(job_id) / "state.json", state)
     return state
 
 
 def _worker(job_id):
+    watchdog = None
+    if os.name == "nt":
+        apply_windows_worker_limits(memory_bytes=2 * 1024 * 1024 * 1024, cpu_seconds=45)
+        watchdog = threading.Timer(TIMEOUT, lambda: os._exit(124))
+        watchdog.daemon = True
+        watchdog.start()
+    else:
+        _posix_worker_limits()
+    folder = _folder(job_id)
+    _, state, _ = common.read_json(folder / "state.json")
+    _, request, _ = common.read_json(folder / "request.json")
+    state.update(status="RUNNING", pid=os.getpid())
+    common.write_json(folder / "state.json", state)
+    try:
+        result = game_workflows.execute(request["operation"], request["payload"])
+        common.write_json(folder / "result.json", result)
+        if result.get('status') == 'ERROR':
+            state.update(status='ERROR', reason=result.get('reason', 'WORKFLOW_OPERATION_FAILED'))
+        else:
+            state.update(status="COMPLETE")
+    except Exception as exc:
+        state.update(status="ERROR", reason=type(exc).__name__)
+    finally:
+        if watchdog:
+            watchdog.cancel()
+        else:
+            signal.alarm(0)
+        common.write_json(folder / "state.json", state)
+
+
+def _posix_worker_limits():
     # The existing supervised GgEngine child sets its own 2 GiB address-space
     # limit; keep that hard ceiling available while bounding this parent.
     resource.setrlimit(resource.RLIMIT_AS, (1536 * 1024 * 1024, 2 * 1024 * 1024 * 1024))
@@ -141,20 +198,6 @@ def _worker(job_id):
         raise TimeoutError("WORKFLOW_TIMEOUT")
     signal.signal(signal.SIGALRM, expired)
     signal.alarm(TIMEOUT)
-    folder = _folder(job_id)
-    _, state, _ = common.read_json(folder / "state.json")
-    _, request, _ = common.read_json(folder / "request.json")
-    state.update(status="RUNNING", pid=os.getpid())
-    common.write_json(folder / "state.json", state)
-    try:
-        result = game_workflows.execute(request["operation"], request["payload"])
-        common.write_json(folder / "result.json", result)
-        state.update(status="COMPLETE")
-    except Exception as exc:
-        state.update(status="ERROR", reason=type(exc).__name__)
-    finally:
-        signal.alarm(0)
-        common.write_json(folder / "state.json", state)
 
 
 if __name__ == "__main__":

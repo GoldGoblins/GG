@@ -160,7 +160,7 @@ def main() -> int:
         raise AssertionError("host tmog slots missing")
     if "tmogPulse" not in src:
         raise AssertionError("host tmog 60Hz pulse missing")
-    if "_tmog_pulse_at" not in src:
+    if "_tmog_sampler" not in src:
         raise AssertionError("chat disk lamp would double-step the tmog pulse")
     spark_src = (PROJECT / "qml" / "components" / "TmogSpark.qml").read_text(encoding="utf-8")
     if "1 - Math.log(last - index) / logSpan" not in spark_src:
@@ -177,7 +177,11 @@ def main() -> int:
     blob = json.loads(host.tmogSnapshot())
     if blob.get("schema") != SCHEMA:
         raise AssertionError("host snapshot schema")
+    deadline = time.monotonic() + 5
     live = json.loads(host.tmogPulse())
+    while live.get("pending") and time.monotonic() < deadline:
+        time.sleep(0.01)
+        live = json.loads(host.tmogPulse())
     if live.get("schema") != SCHEMA or "cpu_busy" not in live:
         raise AssertionError("host pulse schema")
     if host.startTmog():
@@ -290,8 +294,8 @@ def main() -> int:
         raise AssertionError("spark marks missing")
     if "property bool fromZero: true" not in spark:
         raise AssertionError("spark fromZero default must stay true for meters")
-    if "renderStrategy: Canvas.Immediate" not in spark:
-        raise AssertionError("spark still waits on the scene-graph buffer")
+    if "renderStrategy: Canvas.Threaded" not in spark:
+        raise AssertionError("spark rasterization still blocks the GUI thread")
     if "function redraw" not in spark:
         raise AssertionError("spark still paints while hidden")
     if "antialiasing: false" in spark:
@@ -301,6 +305,7 @@ def main() -> int:
     if "quadraticCurveTo" not in spark:
         raise AssertionError("spark still draws skyscraper corners")
 
+    host.shutdown()
     print("TMOG_CONTRACT_TEST=PASS")
     return 0
 

@@ -12,5 +12,8 @@ if str(PROJECT) not in sys.path:
 
 from backend.web_operator import main
 
+from backend.platform_support import configure_stdio
+configure_stdio()
+
 if __name__ == "__main__":
     raise SystemExit(main())

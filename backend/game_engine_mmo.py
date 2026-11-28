@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import os
-import fcntl
+from backend.platform_support import file_locks as fcntl
+from backend.platform_files import secure_open
 import tempfile
 import uuid
 from copy import deepcopy
@@ -73,7 +74,7 @@ class LocalAccountStashStore:
     def _operate(self, account_id: str, operation: str, item: Any = None) -> dict[str, Any]:
         account = str(account_id or "local-account")[:64]
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        lock_descriptor = os.open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        lock_descriptor = secure_open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o600)
         with os.fdopen(lock_descriptor, "r+") as lock_file:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
             state = self._read()

@@ -1,6 +1,12 @@
 #pragma once
 #include <stdint.h>
+#if defined(_WIN32) && defined(GG_NATIVE_BUILD)
+#define GGM_API __declspec(dllexport)
+#elif defined(_WIN32)
+#define GGM_API __declspec(dllimport)
+#else
 #define GGM_API __attribute__((visibility("default")))
+#endif
 #ifdef __cplusplus
 extern "C" {
 #endif

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from backend.bound_source_platform import prepare_bound_namespace, adapt_bound_sources
+
 import copy
 import hashlib
 import importlib.util
@@ -75,6 +77,7 @@ def _load_mandate_engine() -> ModuleType:
         )
 
     module = importlib.util.module_from_spec(spec)
+    prepare_bound_namespace(module.__dict__)
     spec.loader.exec_module(module)
 
     after = _sha256(path)
@@ -92,7 +95,7 @@ def _load_mandate_engine() -> ModuleType:
                 "MANDATE_API_UNAVAILABLE:" + name
             )
 
-    return module
+    return adapt_bound_sources(module)
 
 
 def _base_result(

@@ -3,13 +3,13 @@ import QtQuick3D
 CustomMaterial {
     property bool uTrilinear: true
     property vector4d uMipCounts: Qt.vector4d(0,0,0,0)
-    property TextureInput uMipTable: TextureInput { texture: Texture { source:Qt.resolvedUrl("../game/framexml/white.png");minFilter:Texture.Nearest;magFilter:Texture.Nearest } }
-    property TextureInput uTexture: TextureInput { texture: Texture { source: Qt.resolvedUrl("../game/framexml/white.png") } }
-    property TextureInput uLayer1: TextureInput { texture: Texture { source: Qt.resolvedUrl("../game/framexml/white.png") } }
-    property TextureInput uLayer2: TextureInput { texture: Texture { source: Qt.resolvedUrl("../game/framexml/white.png") } }
-    property TextureInput uLayer3: TextureInput { texture: Texture { source: Qt.resolvedUrl("../game/framexml/white.png") } }
-    property TextureInput uAlphaMap: TextureInput { texture: Texture { source: Qt.resolvedUrl("../game/framexml/white.png") } }
-    property TextureInput uShadowMap: TextureInput { texture: Texture { source: Qt.resolvedUrl("../game/framexml/white.png") } }
+    property TextureInput uMipTable: TextureInput { texture: Texture { source:Qt.resolvedUrl("engine/white.png");minFilter:Texture.Nearest;magFilter:Texture.Nearest } }
+    property TextureInput uTexture: TextureInput { texture: Texture { source: Qt.resolvedUrl("engine/white.png") } }
+    property TextureInput uLayer1: TextureInput { texture: Texture { source: Qt.resolvedUrl("engine/white.png") } }
+    property TextureInput uLayer2: TextureInput { texture: Texture { source: Qt.resolvedUrl("engine/white.png") } }
+    property TextureInput uLayer3: TextureInput { texture: Texture { source: Qt.resolvedUrl("engine/white.png") } }
+    property TextureInput uAlphaMap: TextureInput { texture: Texture { source: Qt.resolvedUrl("engine/white.png") } }
+    property TextureInput uShadowMap: TextureInput { texture: Texture { source: Qt.resolvedUrl("engine/white.png") } }
     property bool uModelSpaceLight: false
     property bool uVertexColors: false
     property bool uPointLight: false

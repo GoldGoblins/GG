@@ -8,6 +8,26 @@ separate existing Limited Write boundary.
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from backend.platform_files import (
+    CLOEXEC,
+    NOFOLLOW,
+    mode_matches,
+    owned_by_current_user,
+    secure_open,
+    set_private_mode,
+    sync_directory,
+)
+from backend.platform_support import (
+    private_runtime_root,
+    workspace_root,
+)
+
+
 import difflib
 import hashlib
 import importlib.util
@@ -23,8 +43,8 @@ except ImportError:
     import autonomy_contract as contract  # type: ignore
 
 PROJECT = Path(__file__).resolve().parents[1]
-REPO = PROJECT.parents[1]
-RUNTIME = Path(f"/run/user/{os.getuid()}")
+REPO = workspace_root()
+RUNTIME = private_runtime_root()
 
 WRITE_RUNNER_PATH = PROJECT / "backend/write_runner.py"
 WRITE_RUNNER_SHA256 = (
@@ -59,7 +79,7 @@ def _task_root(path: Path, task_id: str | None = None) -> Path:
     if path.is_symlink() or not path.is_dir():
         raise CandidateError("TASK_ROOT_INVALID")
     info = path.stat()
-    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+    if not owned_by_current_user(path) or not mode_matches(path, 0o700):
         raise CandidateError("TASK_ROOT_OWNER_MODE_INVALID")
     return resolved
 
@@ -75,14 +95,14 @@ def _read_host_target() -> bytes:
     if not parent.is_relative_to(project):
         raise CandidateError("TARGET_PARENT_ESCAPED")
 
-    fd = os.open(target, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    fd = secure_open(target, os.O_RDONLY | CLOEXEC | NOFOLLOW)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise CandidateError("TARGET_NOT_REGULAR")
-        if info.st_uid != os.getuid():
+        if not owned_by_current_user(fd):
             raise CandidateError("TARGET_OWNER_INVALID")
-        if stat.S_IMODE(info.st_mode) != 0o644:
+        if not mode_matches(fd, 0o644):
             raise CandidateError("TARGET_MODE_INVALID")
         if not 1 <= info.st_size <= contract.TARGET_MAX_BYTES:
             raise CandidateError("TARGET_SIZE_INVALID")
@@ -102,9 +122,9 @@ def _read_host_target() -> bytes:
 def _write_exclusive(path: Path, data: bytes, mode: int) -> None:
     if path.exists() or path.is_symlink():
         raise CandidateError("CANDIDATE_PATH_EXISTS:" + path.name)
-    fd = os.open(
+    fd = secure_open(
         path,
-        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW,
         mode,
     )
     with os.fdopen(fd, "wb") as handle:
@@ -120,9 +140,9 @@ def _atomic_replace(path: Path, data: bytes, mode: int) -> None:
     temporary = parent / ("." + path.name + ".autonomy-" + str(os.getpid()))
     if temporary.exists() or temporary.is_symlink():
         raise CandidateError("CANDIDATE_TEMP_EXISTS")
-    fd = os.open(
+    fd = secure_open(
         temporary,
-        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW,
         0o600,
     )
     try:
@@ -132,11 +152,7 @@ def _atomic_replace(path: Path, data: bytes, mode: int) -> None:
             os.fsync(handle.fileno())
         os.chmod(temporary, mode)
         os.replace(temporary, path)
-        dirfd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(dirfd)
-        finally:
-            os.close(dirfd)
+        sync_directory(parent)
     finally:
         try:
             temporary.unlink()

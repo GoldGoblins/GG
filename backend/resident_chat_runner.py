@@ -1,5 +1,19 @@
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from backend.platform_files import (
+    mode_matches,
+    owned_by_current_user,
+)
+from backend.platform_support import (
+    private_runtime_root,
+)
+
+
 from backend.application_paths import HOME
 
 import codecs
@@ -206,10 +220,10 @@ class PromptFramer:
 
 
 def _runtime_root() -> Path:
-    root = Path(f"/run/user/{os.getuid()}").resolve(strict=True)
+    root = private_runtime_root()
     if root.is_symlink() or not root.is_dir():
         raise ResidentChatError("EVIDENCE_RUNTIME_INVALID:" + str(root))
-    if root.stat().st_uid != os.getuid():
+    if not owned_by_current_user(root):
         raise ResidentChatError("EVIDENCE_RUNTIME_OWNER_INVALID:" + str(root))
     return root
 

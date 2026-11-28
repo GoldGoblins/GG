@@ -7,6 +7,25 @@ executable path, environment, network target, or persistent-write authority.
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from backend.container_platform import container_user
+from backend.platform_files import (
+    CLOEXEC,
+    NOFOLLOW,
+    secure_open,
+)
+from backend.platform_support import (
+    executable_path,
+    host_environment,
+    private_runtime_root,
+    workspace_root,
+)
+
+
 import hashlib
 import json
 import os
@@ -20,11 +39,11 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-import safe_tool_contract as contract
+from backend import safe_tool_contract as contract
 
 PROJECT = Path(__file__).resolve().parents[1]
-REPO = PROJECT.parents[1]
-RUNTIME = Path(f"/run/user/{os.getuid()}")
+REPO = workspace_root()
+RUNTIME = private_runtime_root()
 
 IMAGE_ID = "97c0e93637396aaba41236514c2db34944969646cf5317ccc6de962de6b96174"
 IMAGE_REF = "localhost/gg-code-gate:1.0.0"
@@ -59,7 +78,7 @@ DENIED_NAMES = frozenset(
     )
 )
 
-GIT_ENV = {
+GIT_ENV = host_environment({
     "LC_ALL": "C",
     "PATH": "/usr/bin:/bin",
     "PYTHONDONTWRITEBYTECODE": "1",
@@ -67,14 +86,14 @@ GIT_ENV = {
     "GIT_TERMINAL_PROMPT": "0",
     "GIT_CONFIG_NOSYSTEM": "1",
     "HOME": "/nonexistent",
-}
+})
 
-PODMAN_ENV = {
+PODMAN_ENV = host_environment({
     "LC_ALL": "C",
     "PATH": "/usr/bin:/bin",
     "HOME": str(Path.home()),
-    "XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}",
-}
+    "XDG_RUNTIME_DIR": str(private_runtime_root()),
+})
 
 
 def _sha256(data: bytes) -> str:
@@ -133,9 +152,9 @@ def _write_exclusive_json(path: Path, value: dict[str, Any]) -> None:
         + "\n"
     ).encode("utf-8")
 
-    fd = os.open(
+    fd = secure_open(
         path,
-        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW,
         0o600,
     )
 
@@ -153,6 +172,10 @@ def _run_limited(
     timeout_seconds: int = PROCESS_TIMEOUT_SECONDS,
     max_output_bytes: int = PROCESS_OUTPUT_MAX_BYTES,
 ) -> tuple[int, bytes, bytes, str]:
+    if os.name == "nt":
+        from backend.platform_process import run_bounded
+        return run_bounded(argv, cwd=cwd, env=env, timeout=timeout_seconds,
+                           max_output_bytes=max_output_bytes)
     proc = subprocess.Popen(
         argv,
         cwd=cwd,
@@ -240,7 +263,7 @@ def _run_limited(
 
 def _git_fixed(args: list[str], max_bytes: int = 1024 * 1024) -> bytes:
     argv = [
-        "/usr/bin/git",
+        executable_path("git"),
         "-C",
         str(REPO),
         "--no-pager",
@@ -331,7 +354,7 @@ def _open_tracked_regular(relative_text: str, max_bytes: int) -> tuple[bytes, Pa
     if not parent.is_relative_to(repo_root):
         raise RuntimeError("path escaped repository root")
 
-    fd = os.open(target, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    fd = secure_open(target, os.O_RDONLY | CLOEXEC | NOFOLLOW)
 
     try:
         info = os.fstat(fd)
@@ -398,9 +421,9 @@ def _profile_search(request: dict[str, Any]) -> tuple[str, str]:
             if not parent.is_relative_to(REPO.resolve(strict=True)):
                 continue
 
-            fd = os.open(
+            fd = secure_open(
                 target,
-                os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW,
+                os.O_RDONLY | CLOEXEC | NOFOLLOW,
             )
             try:
                 info = os.fstat(fd)
@@ -527,7 +550,7 @@ def _copy_project_snapshot(destination: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         data = source.read_bytes()
 
-        fd = os.open(
+        fd = secure_open(
             target,
             os.O_WRONLY | os.O_CREAT | os.O_EXCL,
             0o400,
@@ -556,7 +579,7 @@ def _inspect_created_container(
     cmd: list[str],
 ) -> None:
     result = subprocess.run(
-        ["/usr/bin/podman", "inspect", name],
+        [executable_path("podman"), "inspect", name],
         cwd=REPO,
         env=PODMAN_ENV,
         stdin=subprocess.DEVNULL,
@@ -590,7 +613,7 @@ def _inspect_created_container(
         raise RuntimeError("sandbox command mismatch")
     if config.get("WorkingDir") != "/project":
         raise RuntimeError("sandbox workdir mismatch")
-    if config.get("User") != f"{os.getuid()}:{os.getgid()}":
+    if config.get("User") != container_user():
         raise RuntimeError("sandbox user mismatch")
 
     if host.get("ReadonlyRootfs") is not True:
@@ -634,7 +657,7 @@ def _inspect_created_container(
 def _sandbox_profile(profile: str) -> tuple[str, str]:
     image = subprocess.run(
         [
-            "/usr/bin/podman",
+            executable_path("podman"),
             "image",
             "inspect",
             "--format",
@@ -706,7 +729,7 @@ def _sandbox_profile(profile: str) -> tuple[str, str]:
         _copy_project_snapshot(snapshot)
 
         create_argv = [
-            "/usr/bin/podman",
+            executable_path("podman"),
             "create",
             "--name",
             container_name,
@@ -721,7 +744,7 @@ def _sandbox_profile(profile: str) -> tuple[str, str]:
             "--security-opt=no-new-privileges",
             "--userns=keep-id",
             "--user",
-            f"{os.getuid()}:{os.getgid()}",
+            container_user(),
             "--pids-limit=128",
             "--memory=512m",
             "--memory-swap=512m",
@@ -769,7 +792,7 @@ def _sandbox_profile(profile: str) -> tuple[str, str]:
 
         rc, stdout, stderr, trigger = _run_limited(
             [
-                "/usr/bin/podman",
+                executable_path("podman"),
                 "start",
                 "--attach",
                 container_name,
@@ -810,7 +833,7 @@ def _sandbox_profile(profile: str) -> tuple[str, str]:
     finally:
         subprocess.run(
             [
-                "/usr/bin/podman",
+                executable_path("podman"),
                 "rm",
                 "-f",
                 container_name,

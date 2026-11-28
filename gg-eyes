@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Live screen and video observations, with RAM-only image transport."""
+"""Live GG window, screen and video observations, with RAM-only transport."""
 from __future__ import annotations
 
 import argparse
@@ -20,12 +20,16 @@ def schema(properties=None):
 
 TOOLS = [
     {"name": "status", "description": "Actual screen capture fps, frame age, RAM usage and last image delivery. Capture fps is not model analysis fps.", "inputSchema": schema()},
-    {"name": "start", "description": "Connect the authorized KDE screen source directly at up to 25 fps; reuse the same source. Other desktops use their visible portal selector. No movie or disk image cache is created.", "inputSchema": schema()},
-    {"name": "frame", "description": "Receive the latest native screen detail image (up to 4096x2160), directly from RAM. Optional nonzero age selects a smaller past motion frame instead. Crop is in the requested frame's pixels. Inspect after meaningful actions; use image_to_monitor mapping and app window origin before clicking.",
+    {"name": "start", "description": "Linux: connect the screen source at up to 25 fps. Windows: report ready for bounded on-demand frame/clip workers, without starting a daemon. No movie or disk image cache is created.", "inputSchema": schema()},
+    {"name": "frame", "description": "Receive GG's own window on Windows, even behind other apps, or select target=screen for the whole screen. Bounded RAM-only capture up to 4096x2160; age is zero on Windows. Region is native pixels of the selected target; returned desktop image_to_window maps to GG's logical input coordinates. Linux supports screen and age from its live ring.",
      "inputSchema": schema({"age": {"type": "number", "minimum": 0, "maximum": 6},
+                            "target":{"type":"string","enum":["desktop","screen"]},
+                            "region": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4},
                             "crop": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4}})},
-    {"name": "clip", "description": "Receive the recent movement as ordered, timestamped contact sheets. Default two seconds at 25 fps; every selected frame appears, with gaps and coverage reported. Enlarge important frames with frame(age). This is visual sampling, not guaranteed full video understanding.",
+    {"name": "clip", "description": "Receive ordered, timestamped contact sheets, default two seconds at up to 25 fps. Windows defaults to GG's own window; select target=screen for the whole screen. A static window can yield fewer frames. Region uses target pixels. No frames persist afterward. Reports actual gaps and coverage; this is visual sampling.",
      "inputSchema": schema({"seconds": {"type": "number", "exclusiveMinimum": 0, "maximum": 6},
+                            "target":{"type":"string","enum":["desktop","screen"]},
+                            "region": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4},
                             "fps": {"type": "number", "minimum": 1, "maximum": 25}})},
     {"name": "video", "description": "Open a public video URL or existing local file and visually inspect a requested interval, through RAM pipes. Default two seconds at 25 fps. Returns decoder timestamps and all extracted frames in ordered contact sheets. No full video download, cookies or API key. Audio is not transcribed by this tool. Never infer an entire video's contents from one interval.",
      "inputSchema": {**schema({"source": {"type": "string"}, "start": {"type": "number", "minimum": 0},
@@ -38,9 +42,32 @@ TOOLS = [
 
 def perform(name, args):
     if name == "video":
-        value = vision.video_observation(args["source"], start=args.get("start", 0),
-                                         seconds=args.get("seconds", 2), fps=args.get("fps", 25))
-        return vision.image_parts(value, sequence=not args.get("detail", False))
+        lease = None
+        completed = None
+        failure = None
+        options = {"start": args.get("start", 0), "seconds": args.get("seconds", 2),
+                   "fps": args.get("fps", 25)}
+        if os.name == "nt":
+            from backend import windows_vision_activity as activity
+            lease = activity.begin("video", 120)
+            options.update(on_frame=lambda **values: activity.update(lease, **values),
+                           cancelled=lambda: activity.cancelled(lease))
+        try:
+            value = vision.video_observation(args["source"], **options)
+            parts = vision.image_parts(value, sequence=not args.get("detail", False))
+            if lease is not None and activity.cancelled(lease):
+                raise RuntimeError("Video observation stopped: CANCELLED")
+            completed = value
+            return parts
+        except BaseException as exc:
+            failure = type(exc).__name__
+            raise
+        finally:
+            if lease is not None:
+                try:
+                    activity.finish(lease, completed, error=failure)
+                except (OSError, RuntimeError):
+                    pass
     if name in {"start","frame","clip"}:
         vision.ensure_service()
     if name == "status":
@@ -99,16 +126,20 @@ def mcp():
 
 
 def main():
-    parser = argparse.ArgumentParser(description="25 fps screen/video observations; image data stays in RAM")
+    parser = argparse.ArgumentParser(description="GG window/screen/video observations up to 25 fps; images stay in RAM")
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ["start", "stop", "status", "serve", "mcp"]:
         sub.add_parser(name)
     frame = sub.add_parser("frame")
     frame.add_argument("--age", type=float, default=0)
     frame.add_argument("--crop", type=int, nargs=4)
+    frame.add_argument("--region", type=int, nargs=4, help="Windows selected-target pixel region: X Y WIDTH HEIGHT")
+    frame.add_argument("--target",choices=("desktop","screen"),default="desktop" if os.name=="nt" else "screen",help="GG:s eget fönster eller hela skärmen")
     clip = sub.add_parser("clip")
     clip.add_argument("--seconds", type=float, default=2)
     clip.add_argument("--fps", type=float, default=25)
+    clip.add_argument("--region", type=int, nargs=4, help="Windows selected-target pixel region: X Y WIDTH HEIGHT")
+    clip.add_argument("--target",choices=("desktop","screen"),default="desktop" if os.name=="nt" else "screen",help="GG:s eget fönster eller hela skärmen")
     video = sub.add_parser("video")
     video.add_argument("source")
     video.add_argument("--start", type=float, default=0)
@@ -119,6 +150,8 @@ def main():
     name = args.pop("command")
     try:
         if name == "serve":
+            if os.name == "nt":
+                raise RuntimeError("Windows använder fångst på begäran; använd frame eller clip.")
             native = Path.home()/".local/lib/goldgoblins/gg-eyes-capture"
             if native.is_file() and Path('/proc/self/exe').resolve() != native.resolve():
                 # Old MCP clients may still launch the previous Python command.
@@ -131,7 +164,12 @@ def main():
         else:
             parts = perform(name, {k: v for k, v in args.items() if v is not None})
             if any(p["type"] == "image" for p in parts):
-                print(json.dumps(vision.export_parts(parts), ensure_ascii=False))
+                if os.name == "nt":
+                    # Windows has no tmpfs image paths. Return the MCP content
+                    # envelope over stdout for a tool adapter to display in RAM.
+                    print(json.dumps({"content": parts}, ensure_ascii=False))
+                else:
+                    print(json.dumps(vision.export_parts(parts), ensure_ascii=False))
             else:
                 for part in parts:
                     print(part["text"])
@@ -140,6 +178,9 @@ def main():
         print(json.dumps({"error": str(exc)}, ensure_ascii=False))
         return 1
 
+
+from backend.platform_support import configure_stdio
+configure_stdio()
 
 if __name__ == "__main__":
     raise SystemExit(main())

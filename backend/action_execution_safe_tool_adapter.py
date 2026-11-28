@@ -1,5 +1,13 @@
 from __future__ import annotations
 
+from backend.platform_files import (
+    secure_open,
+)
+from backend.platform_support import (
+    private_runtime_root,
+)
+
+
 import copy
 import hashlib
 import json
@@ -174,9 +182,7 @@ def submit_eligible_tool(
         pending["status"] = "BLOCKED_EXECUTION"
         raise RuntimeError("D68_ELIGIBILITY_BINDING_INVALID")
 
-    runtime_root = Path(
-        f"/run/user/{os.getuid()}"
-    ).resolve(strict=True)
+    runtime_root = private_runtime_root()
 
     nonce = uuid.uuid4().hex[:24]
 
@@ -197,7 +203,7 @@ def submit_eligible_tool(
     ).encode("utf-8")
 
     try:
-        fd = os.open(
+        fd = secure_open(
             request_path,
             os.O_WRONLY | os.O_CREAT | os.O_EXCL,
             0o600,
@@ -354,7 +360,6 @@ def submit_eligible_tool(
         "RUNNING",
         28,
     )
-
 
 
 def eligible_tool_finished(

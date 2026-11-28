@@ -9,6 +9,29 @@ bound, explicitly approved, QML-gated, atomic, revalidated and reversible.
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from backend.container_platform import container_user
+from backend.platform_files import (
+    CLOEXEC,
+    NOFOLLOW,
+    mode_matches,
+    owned_by_current_user,
+    secure_open,
+    set_private_mode,
+    sync_directory,
+)
+from backend.platform_support import (
+    executable_path,
+    host_environment,
+    private_runtime_root,
+    workspace_root,
+)
+
+
 import difflib
 import hashlib
 import json
@@ -20,11 +43,11 @@ import time
 from pathlib import Path
 from typing import Any
 
-import write_contract as contract
+from backend import write_contract as contract
 
 PROJECT = Path(__file__).resolve().parents[1]
-REPO = PROJECT.parents[1]
-RUNTIME = Path(f"/run/user/{os.getuid()}")
+REPO = workspace_root()
+RUNTIME = private_runtime_root()
 
 QML_IMAGE_ID = "851b076f4c9d16ecff0b802276858ff4756bd226387f09db7b5a9bb0222d9cef"
 QML_IMAGE_REF = "localhost/gg-code-gate-qml:1.0.0"
@@ -35,14 +58,14 @@ TARGET_REPO_RELATIVE = (
 TARGET_REQUIRED_MODE = 0o644
 MAX_RUN_OUTPUT = 65536
 
-_GIT_ENV = {
+_GIT_ENV = host_environment({
     "LC_ALL": "C",
     "PATH": "/usr/bin:/bin",
     "PYTHONDONTWRITEBYTECODE": "1",
     "GIT_OPTIONAL_LOCKS": "0",
     "GIT_TERMINAL_PROMPT": "0",
     "GIT_NO_REPLACE_OBJECTS": "1",
-}
+})
 
 
 class WriteBoundaryError(RuntimeError):
@@ -95,8 +118,8 @@ def _read_json_regular(path: Path) -> dict[str, Any]:
     if path.is_symlink() or not path.is_file():
         _fail("JSON_INPUT_INVALID:" + path.name)
 
-    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW
-    fd = os.open(path, flags)
+    flags = os.O_RDONLY | CLOEXEC | NOFOLLOW
+    fd = secure_open(path, flags)
 
     try:
         st = os.fstat(fd)
@@ -123,9 +146,9 @@ def _write_exclusive(path: Path, data: bytes, mode: int = 0o600) -> None:
     if path.exists() or path.is_symlink():
         _fail("EVIDENCE_FILE_ALREADY_EXISTS:" + path.name)
 
-    fd = os.open(
+    fd = secure_open(
         path,
-        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW,
         mode,
     )
 
@@ -178,7 +201,7 @@ def _run_fixed(
 
 def _git(*args: str) -> subprocess.CompletedProcess[bytes]:
     return _run_fixed(
-        ["/usr/bin/git", "-C", str(REPO), *args],
+        [executable_path("git"), "-C", str(REPO), *args],
         cwd=REPO,
         env=dict(_GIT_ENV),
         timeout=10,
@@ -254,10 +277,10 @@ def _target_path() -> Path:
 
 def _read_target() -> tuple[bytes, os.stat_result]:
     target = _target_path()
-    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW
+    flags = os.O_RDONLY | CLOEXEC | NOFOLLOW
 
     try:
-        fd = os.open(target, flags)
+        fd = secure_open(target, flags)
     except OSError as exc:
         raise WriteBoundaryError("TARGET_OPEN_FAILED") from exc
 
@@ -266,9 +289,9 @@ def _read_target() -> tuple[bytes, os.stat_result]:
 
         if not stat.S_ISREG(st.st_mode):
             _fail("TARGET_NOT_REGULAR")
-        if st.st_uid != os.getuid():
+        if not owned_by_current_user(fd):
             _fail("TARGET_OWNER_INVALID")
-        if stat.S_IMODE(st.st_mode) != TARGET_REQUIRED_MODE:
+        if not mode_matches(fd, TARGET_REQUIRED_MODE):
             _fail("TARGET_MODE_INVALID")
         if st.st_size < 1 or st.st_size > contract.TARGET_MAX_BYTES:
             _fail("TARGET_SIZE_INVALID")
@@ -297,7 +320,7 @@ def _read_target() -> tuple[bytes, os.stat_result]:
 def _canonical_qml_image_id() -> str:
     result = _run_fixed(
         [
-            "/usr/bin/podman",
+            executable_path("podman"),
             "image",
             "inspect",
             "--format",
@@ -346,7 +369,7 @@ def _qml_gate(candidate: bytes, evidence: Path, label: str) -> str:
         _write_exclusive(destination, dep.read_bytes(), 0o400)
 
     argv = [
-        "/usr/bin/podman",
+        executable_path("podman"),
         "run",
         "--rm",
         "--pull=never",
@@ -362,7 +385,7 @@ def _qml_gate(candidate: bytes, evidence: Path, label: str) -> str:
         "--security-opt=no-new-privileges",
         "--userns=keep-id",
         "--user",
-        f"{os.getuid()}:{os.getgid()}",
+        container_user(),
         "--pids-limit=128",
         "--memory=512m",
         "--memory-swap=512m",
@@ -490,9 +513,9 @@ def _atomic_replace(candidate: bytes) -> None:
         "." + target.name + ".gg-write-" + str(time.time_ns())
     )
 
-    fd = os.open(
+    fd = secure_open(
         temporary,
-        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW,
         0o600,
     )
 
@@ -505,11 +528,7 @@ def _atomic_replace(candidate: bytes) -> None:
         os.chmod(temporary, TARGET_REQUIRED_MODE)
         os.replace(temporary, target)
 
-        dir_fd = os.open(parent, os.O_RDONLY | os.O_CLOEXEC)
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
+        sync_directory(parent)
 
     finally:
         try:

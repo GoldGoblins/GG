@@ -17,6 +17,9 @@ HOLE_NAME = "workspaceMediaHole"
 
 
 def _window_xids(pids: set[int], tokens: tuple[str, ...]) -> list[int]:
+    if os.name == "nt":
+        from backend.windows_windows import window_ids
+        return window_ids(pids, tokens)
     if not XPROP.is_file() or not pids:
         return []
     try:

@@ -25,10 +25,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-try:
-    import fcntl
-except ImportError:  # pragma: no cover - desktop target is POSIX
-    fcntl = None
+from backend.platform_support import file_locks as fcntl
 
 
 STATE = Path(str(STATE_ROOT))
@@ -185,6 +182,18 @@ BUILTIN_EXTENSIONS: tuple[dict[str, Any], ...] = (
         commands=("workspace.SITE",),
         views=("SITE",),
         settings=("site.preview",),
+    ),
+    _contribution(
+        "gg.surface.knowledge",
+        "Knowledge Atlas",
+        kind="SURFACE",
+        group="WORKSPACE",
+        description="Local PDFs and knowledge with source citations and clickable raster illustrations.",
+        activation="onCommand",
+        host_kind="KNOWLEDGE",
+        surface_id="workspace",
+        commands=("workspace.KNOWLEDGE",),
+        views=("KNOWLEDGE",),
     ),
     _contribution(
         "gg.surface.crypto",
@@ -347,12 +356,12 @@ def _registry_lock(target: Path):
         return
     try:
         if fcntl is not None:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            fcntl.flock(handle, fcntl.LOCK_EX)
         yield
     finally:
         try:
             if fcntl is not None:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                fcntl.flock(handle, fcntl.LOCK_UN)
         except OSError:
             pass
         try:

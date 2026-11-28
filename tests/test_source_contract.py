@@ -423,7 +423,8 @@ def main() -> int:
         "GROK_WORKSPACE_ALLOWLIST as WORKSPACE_CONTEXTS",
         "def resolve_workspace_context(",
         "def build_effective_prompt(",
-        "os.O_NOFOLLOW",
+        "secure_open(",
+        "NOFOLLOW",
         "compile_chat_prompt(",
         "Selected Workspace object has no real local context source.",
     ):
@@ -630,7 +631,8 @@ def main() -> int:
         PROJECT / "backend/write_runner.py"
     ).read_text(encoding="utf-8")
     for marker in (
-        "os.O_NOFOLLOW",
+        "secure_open(",
+        "NOFOLLOW",
         "os.O_EXCL",
         "os.replace",
         "shell=False",
@@ -666,7 +668,8 @@ def main() -> int:
     ).read_text(encoding="utf-8")
     for marker in (
         "shell=False",
-        "os.O_NOFOLLOW",
+        "secure_open(",
+        "NOFOLLOW",
         "GIT_OPTIONAL_LOCKS",
         '"--network=none"',
         '"--read-only"',
@@ -686,6 +689,7 @@ def main() -> int:
     require(
         adapter_roots <= {
             "__future__",
+            "backend",
             "json",
             "os",
             "stat",
@@ -724,7 +728,7 @@ def main() -> int:
     for marker in (
         'CONTROL_AUTHORITY = "CONTROL_ONLY_NO_NEW_EXECUTION_AUTHORITY_V1"',
         'BOOTSTRAP_APPLY_AUTHORITY = "YELLOW_EXACT_VERIFIED_MAIN_PY_APPLY_V1"',
-        'TARGET_RELATIVE_PATH = "projects/gg-ai-desktop/main.py"',
+        'TARGET_RELATIVE_PATH = desktop_relative_path("main.py")',
         "class TaskLedger:",
         "def parse_control_command(",
         "def validate_apply_request(",
@@ -1005,7 +1009,7 @@ def main() -> int:
         "Manifest synthetic context policy mismatch.",
     )
 
-    catalog = json.loads((PROJECT / "FILE-CATALOG.json").read_text())
+    catalog = json.loads((PROJECT / "FILE-CATALOG.json").read_text(encoding="utf-8"))
     expected_hashed = {
         row["path"] for row in catalog["files"]
         if row["kind"] == "file" and row["path"] != "SOURCE-MANIFEST.json"

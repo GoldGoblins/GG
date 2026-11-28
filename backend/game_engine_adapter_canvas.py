@@ -266,6 +266,9 @@ class GgEngineCanvas(QQuickPaintedItem):
         from backend.game_engine_adapter_minimap import (cached_atlas,imported_stream,map_identity,
             overlay_geometry,painted_overlay)
         snapshot=getattr(self.runtime,'snapshot',{});atlas=cached_atlas(self.runtime)
+        if not isinstance(snapshot.get('player'),dict):
+            self._retire_minimap();self._minimap_plans={}
+            return
         scope=self._current_minimap_scope()
         if scope!=self._minimap_scope:
             self._retire_minimap();self._minimap_scope=scope;self._minimap_point=None

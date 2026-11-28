@@ -3,13 +3,31 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from backend.platform_files import (
+    mode_matches,
+    owned_by_current_user,
+    set_private_mode,
+)
+from backend.platform_support import (
+    private_runtime_root,
+)
+
+
 import json
 import os
 import stat
 import sys
 from pathlib import Path
 
-import local_ai_model_runner as base
+from backend import local_ai_model_runner as base
+from backend.local_ai_platform import adapt_model_runner
+
+base = adapt_model_runner(base)
 
 
 # Chat output must satisfy the frozen runner's marker invariant
@@ -35,7 +53,7 @@ def execute_chat(
         raise base.RunnerStop("chat_request_file_unsafe")
 
     resolved = request_path.resolve(strict=True)
-    runtime_parent = Path(f"/run/user/{os.getuid()}").resolve(strict=True)
+    runtime_parent = private_runtime_root()
 
     if resolved.parent != runtime_parent:
         raise base.RunnerStop("chat_request_parent_invalid")
@@ -45,10 +63,10 @@ def execute_chat(
 
     info = resolved.stat()
 
-    if info.st_uid != os.getuid():
+    if not owned_by_current_user(resolved):
         raise base.RunnerStop("chat_request_owner_invalid")
 
-    if stat.S_IMODE(info.st_mode) != 0o600:
+    if not mode_matches(resolved, 0o600):
         raise base.RunnerStop("chat_request_mode_invalid")
 
     try:

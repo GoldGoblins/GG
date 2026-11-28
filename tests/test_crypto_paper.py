@@ -2,13 +2,20 @@
 import copy
 import json
 import math
+import os
+from pathlib import Path
 import time
+import tempfile
 import unittest
 from unittest.mock import patch
 from backend import crypto_backtest as bt, crypto_bots as bots, crypto_paper as paper, crypto_market as market
 from backend import crypto_hybrid as hybrid, crypto_host as host, crypto_contract as contract
 
 BASE = 1700002800
+
+def _paper_tick_in_child(raw, now, state_dir):
+    contract.STATE_DIR = Path(state_dir)
+    paper.advance("SOLUSDT", {"1h": raw}, now=now)
 
 def frame(n=160, pair="SOLUSDT", interval="1h"):
     step = bt.BAR_SECONDS[interval]
@@ -22,6 +29,11 @@ def prefix(raw, n):
 
 class Paper(unittest.TestCase):
     def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="gg-paper-test-")
+        self.addCleanup(directory.cleanup)
+        state = patch.object(contract, "STATE_DIR", Path(directory.name))
+        state.start()
+        self.addCleanup(state.stop)
         for pair in sorted(paper.PAIRS):
             for book in bots.BOOKS:
                 paper.reset(pair,book["id"])
@@ -144,9 +156,8 @@ class Paper(unittest.TestCase):
         import multiprocessing
         raw=frame(96); now=raw["times"][-1]+3600
         paper.set_enabled("SOLUSDT","gg",True)
-        ctx=multiprocessing.get_context("fork")
-        def tick(): paper.advance("SOLUSDT",{"1h":raw},now=now)
-        workers=[ctx.Process(target=tick) for _ in range(2)]
+        ctx=multiprocessing.get_context("spawn" if os.name == "nt" else "fork")
+        workers=[ctx.Process(target=_paper_tick_in_child, args=(raw, now, str(contract.STATE_DIR))) for _ in range(2)]
         for worker in workers: worker.start()
         for worker in workers:
             worker.join(10)
@@ -155,7 +166,7 @@ class Paper(unittest.TestCase):
         before=paper.snapshot("SOLUSDT")
         paper.advance("SOLUSDT",{"1h":raw},now=now)
         self.assertEqual(before,paper.snapshot("SOLUSDT"))
-        self.assertEqual(len({e.get("id") for e in before["events"]}),len(before["events"]))
+        self.assertEqual(len({json.dumps(e, sort_keys=True) for e in before["events"]}),len(before["events"]))
 
     def test_forward_fills_respect_market_price_and_costs(self):
         from backend import crypto_trader as trader

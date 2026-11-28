@@ -1,14 +1,17 @@
 pragma ComponentBehavior: Bound
 
+
+import "." as RuntimeTheme
 import QtQuick
+import QtQuick.Window
 
 Item {
     id: root
 
     objectName: "utilitySurface"
 
-    property color accentColor: "#8a8a8a"
-    property color frameBorder: "#6a6a6a"
+    property color accentColor: RuntimeTheme.GGTheme.accent
+    property color frameBorder: RuntimeTheme.GGTheme.edge
     property int frameRadius: 4
     property int surfaceHeight: 112
     property var surfaceHost: null
@@ -33,7 +36,14 @@ Item {
     readonly property bool paused: root.meterPaused
     readonly property string nowTitle: String((root.status.now || {}).title || "")
     readonly property string nowArtist: String((root.status.now || {}).artist || "")
-    readonly property int volume: Number(root.status.volume || 70)
+    property bool masterAudioReady: false
+    property bool appMeterReady: false
+    property bool appAudioActive: false
+    property int masterVolume: 100
+    property int volumePreview: -1
+    readonly property int volume: volumePreview >= 0 ? volumePreview
+        : masterAudioReady ? masterVolume
+        : Number(root.status.volume === undefined ? 70 : root.status.volume)
     readonly property var spectrum: {
         var rows = root.status.spectrum
         if (rows && rows.length !== undefined)
@@ -47,7 +57,14 @@ Item {
         return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     }
     readonly property real duration: Number(root.status.duration || 0)
-    readonly property real position: Number(root.status.position || 0)
+    // The decoder clock changes independently of the static chrome. Keeping it
+    // numeric avoids rebuilding the EQ/status JSON for every clock tick.
+    property real meterPosition: 0
+    property real seekPreview: -1
+    property bool timelineDragging: false
+    property real seekPendingUntil: 0
+    property string clockItemKey: ""
+    readonly property real position: root.seekPreview >= 0 ? root.seekPreview : root.meterPosition
     readonly property bool seekable: root.duration > 0.5
     readonly property real progress: {
         if (!root.seekable)
@@ -69,10 +86,21 @@ Item {
     readonly property real spectrumRelease: 2.4
     readonly property bool buffering:
         root.status.buffering === true && !root.playing && !root.paused
+    // Focus and occlusion do not stop live indicators. Only skip drawing when
+    // the utility or its window cannot be seen at all.
+    readonly property bool visualActive: root.visible && (!root.Window.window
+        || (root.Window.window.visible && root.Window.window.visibility !== Window.Minimized))
+    property bool spectrumSettling: false
+    property bool spectrumDirty: true
+    property string frequencyVisualKey: ""
+    property bool lastSpectrumActive: false
     readonly property bool liveMeters:
-        root.playing || root.paused || root.buffering
+        root.meterActive || (root.visualActive && root.spectrumSettling)
+    readonly property bool meterActive: root.appMeterReady ? root.appAudioActive : root.playing
     readonly property bool hasSpectrum: root.spectrum.length > 0
     readonly property string frameRightLegend: {
+        if (root.appAudioActive && !root.playing)
+            return "LIVE · GG AUDIO"
         var head = root.buffering
             ? "BUFFER · " + root.mode
             : (root.playing ? "LIVE · " + root.mode : root.mode)
@@ -108,44 +136,87 @@ Item {
             "shuffle": parsed.shuffle === true,
             "repeat": String(parsed.repeat || "off"),
             "buffering": parsed.buffering === true,
+            "error": String(parsed.error || ""),
+            "reconnecting": parsed.reconnecting === true,
+            "retry_attempt": Number(parsed.retry_attempt || 0),
+            "retry_limit": Number(parsed.retry_limit || 0),
             "buffering_id": String(parsed.buffering_id || ""),
             "buffering_source": String(parsed.buffering_source || "")
         })
     }
 
     function applyChrome(parsed) {
+        var item = parsed.now || {}
+        var itemKey = JSON.stringify([String(item.id || ""), String(item.source || ""),
+            Number(parsed.playback_generation || 0)])
+        if (itemKey !== root.clockItemKey) {
+            root.clockItemKey = itemKey
+            root.seekPreview = -1
+            root.timelineDragging = false
+        }
+        var stamp = Number(parsed.position)
+        if (isFinite(stamp) && stamp >= 0) {
+            root.meterPosition = stamp
+            if (!root.timelineDragging && root.seekPreview >= 0
+                && (Math.abs(stamp - root.seekPreview) < 0.75 || Date.now() >= root.seekPendingUntil))
+                root.seekPreview = -1
+        }
+        if (!(Number(parsed.duration) > 0.5)) {
+            root.seekPreview = -1
+            root.timelineDragging = false
+        }
         var blob = root.chromeBlob(parsed)
         if (blob !== root.statusJson)
             root.statusJson = blob
     }
 
-    function refresh() {
+    function refresh(forceVisual) {
         var raw = root.pullLiveRaw()
-        if (!raw)
-            return
-        try {
-            root.applyChrome(JSON.parse(raw))
-        } catch (err) {
-            return
+        if (raw) {
+            try {
+                root.applyChrome(JSON.parse(raw))
+            } catch (err) {
+                return
+            }
         }
-        root.refreshMeters(raw)
+        root.refreshMeters(raw || "{}", forceVisual === true)
     }
 
-    function refreshMeters(raw) {
-        var text = raw || root.pullLiveRaw()
-        if (!text)
-            return
+    function refreshMeters(raw, forceVisual) {
+        var text = raw || root.pullLiveRaw() || "{}"
         var parsed
         try {
             parsed = JSON.parse(text)
         } catch (err) {
             return
         }
+        root.applyChrome(parsed)
         var spec = parsed.spectrum
+        if (root.surfaceHost && root.surfaceHost.appAudioStatus) {
+            try {
+                var audio = JSON.parse(root.surfaceHost.appAudioStatus() || "{}")
+                root.masterAudioReady = audio.available === true
+                root.appMeterReady = audio.meter_available === true
+                root.appAudioActive = audio.active === true
+                if (audio.volume !== undefined)
+                    root.masterVolume = Number(audio.volume)
+                if (root.appMeterReady)
+                    spec = audio.spectrum || []
+            } catch (err) {
+                root.appAudioActive = false
+            }
+        }
         if (!spec || spec.length === undefined)
             spec = []
-        if (spectrumCanvas)
-            spectrumCanvas.levels = spec
+        var levelsChanged = false
+        if (spectrumCanvas) {
+            var before = spectrumCanvas.levels || []
+            levelsChanged = before.length !== spec.length
+            for (var i = 0; !levelsChanged && i < spec.length; i++)
+                levelsChanged = Number(before[i] || 0) !== Number(spec[i] || 0)
+            if (levelsChanged)
+                spectrumCanvas.levels = spec
+        }
         var clock = String(parsed.clock || "00:00")
         var length = String(parsed.length || "00:00")
         if (clock !== root.meterClock)
@@ -160,10 +231,18 @@ Item {
         root.liveRfLabel = String(rf.label || "NO RF")
         if (parsed.tuner && parsed.tuner.length !== undefined)
             root.liveMarks = parsed.tuner
-        if (spectrumCanvas)
-            spectrumCanvas.requestPaint()
-        if (freqCanvas)
-            freqCanvas.requestPaint()
+        var activeChanged = root.lastSpectrumActive !== root.meterActive
+        root.lastSpectrumActive = root.meterActive
+        root.spectrumDirty = root.spectrumDirty || levelsChanged || activeChanged
+        var frequencyKey = JSON.stringify([root.liveFreq, root.liveRf, root.liveRfLabel, root.liveMarks])
+        var frequencyChanged = frequencyKey !== root.frequencyVisualKey
+        root.frequencyVisualKey = frequencyKey
+        if (root.visualActive) {
+            if (spectrumCanvas && (forceVisual === true || root.spectrumDirty || root.spectrumSettling))
+                spectrumCanvas.requestPaint()
+            if (freqCanvas && (forceVisual === true || frequencyChanged))
+                freqCanvas.requestPaint()
+        }
     }
 
     function setMode(mode) {
@@ -204,11 +283,26 @@ Item {
         root.refresh()
     }
 
-    function bumpVolume(delta) {
-        if (!root.surfaceHost)
+    function previewVolume(value) {
+        root.volumePreview = Math.max(0, Math.min(100, Math.round(value)))
+        if (root.masterAudioReady && root.surfaceHost && root.surfaceHost.appPreviewAudioVolume) {
+            root.surfaceHost.appPreviewAudioVolume(root.volumePreview)
+            root.refreshMeters()
+        }
+        volumeCommitTimer.restart()
+    }
+
+    function commitVolume() {
+        volumeCommitTimer.stop()
+        if (!root.surfaceHost || root.volumePreview < 0)
             return
-        root.statusJson = root.surfaceHost.mediaSetVolume(root.volume + delta)
-        root.refresh()
+        if (root.masterAudioReady && root.surfaceHost.appSetAudioVolume) {
+            var audio = JSON.parse(root.surfaceHost.appSetAudioVolume(root.volumePreview))
+            root.masterVolume = Number(audio.volume)
+        } else if (root.surfaceHost.mediaSetVolume) {
+            root.applyChrome(JSON.parse(root.surfaceHost.mediaSetVolume(root.volumePreview)))
+        }
+        root.volumePreview = -1
     }
 
     function cycleEq() {
@@ -244,8 +338,28 @@ Item {
         if (!root.seekable)
             return
         var frac = Math.max(0, Math.min(1, Number(x) / Math.max(1, Number(width))))
-        root.statusJson = root.surfaceHost.mediaSeek(frac * root.duration)
+        root.seekPreview = frac * root.duration
+        root.seekPendingUntil = Date.now() + 1800
+        root.statusJson = root.surfaceHost.mediaSeek(root.seekPreview)
         root.refresh()
+    }
+
+    function previewSeekAt(x, width) {
+        if (!root.seekable)
+            return
+        root.seekPreview = root.duration * Math.max(0, Math.min(1, Number(x) / Math.max(1, Number(width))))
+    }
+
+    function seekRelative(seconds) {
+        if (root.seekable)
+            root.seekAt(root.position + seconds, root.duration)
+    }
+
+    function timelineClock(seconds) {
+        var stamp = Math.max(0, Math.floor(Number(seconds) || 0))
+        var mins = Math.floor(stamp / 60)
+        var secs = stamp % 60
+        return (mins < 10 ? "0" : "") + mins + ":" + (secs < 10 ? "0" : "") + secs
     }
 
     function tuneAt(x, width) {
@@ -279,10 +393,10 @@ Item {
         if (frac < 0.52)
             return "#7cc86a"
         if (frac < 0.72)
-            return "#d4c84a"
+            return RuntimeTheme.GGTheme.warning
         if (frac < 0.88)
             return "#e09040"
-        return "#e05050"
+        return RuntimeTheme.GGTheme.negative
     }
 
     function eqAt(index) {
@@ -293,7 +407,7 @@ Item {
     }
 
     Connections {
-        target: root.surfaceHost
+        target: root.surfaceHost || null
         ignoreUnknownSignals: true
         function onMediaStateChanged() {
             root.refresh()
@@ -301,8 +415,16 @@ Item {
     }
 
     Timer {
-        // Spectrum is produced off the GUI thread and delivered as cached
-        // data; paint at the desktop's minimum visual cadence.
+        id: volumeCommitTimer
+        interval: 150
+        repeat: false
+        onTriggered: root.commitVolume()
+    }
+
+    Timer {
+        objectName: "utilityActiveMeterTimer"
+        // Keep real audio data current even while hidden; refreshMeters only
+        // requests a visible, changed or settling Canvas to be painted.
         interval: 16
         running: root.liveMeters
         repeat: true
@@ -310,42 +432,66 @@ Item {
     }
 
     Timer {
-        interval: 400
+        objectName: "utilityIdleStatusTimer"
+        interval: root.visualActive ? 400 : 1000
         running: !root.liveMeters
         repeat: true
         onTriggered: root.refresh()
     }
 
+    onVisualActiveChanged: {
+        if (root.visualActive)
+            root.refresh(true)
+    }
+
     Component.onCompleted: root.refresh()
 
     Item {
+        id: utilityFrame
         anchors.fill: parent
+        readonly property real legendInset: Math.min(12, width / 2)
+        readonly property real legendAvailable: Math.max(0, width - 2 * legendInset)
+        readonly property real rightCaptionWidth: root.frameRightLegend.length > 0
+            ? Math.min(utilRightLegend.implicitWidth + 12, Math.max(0, legendAvailable
+                - Math.min(utilLeftLegend.implicitWidth + 12, legendAvailable / 2) - 6)) : 0
 
         Rectangle {
             anchors.fill: parent
-            color: "#161616"
-            border.color: root.frameBorder
-            border.width: 1
-            radius: root.frameRadius
-            antialiasing: true
+            anchors.margins: 1
+            color: RuntimeTheme.GGTheme.panel
+            radius: Math.max(0, root.frameRadius - 1)
         }
 
-        Rectangle {
+        LedgerBorder { property string uiColorScope: "ui.widget.UtilitySurface.LedgerBorder.1";
+            anchors.fill: parent
+            color: root.frameBorder
+            radius: root.frameRadius
+            topGaps: [
+                {start: leftLegend.x, end: leftLegend.x + leftLegend.width},
+                {start: rightLegend.x, end: rightLegend.x + rightLegend.width}
+            ]
+        }
+
+        Item {
+            id: leftLegend
+            objectName: "utilityLeftCaption"
             anchors.left: parent.left
-            anchors.leftMargin: 12
+            anchors.leftMargin: utilityFrame.legendInset
             anchors.top: parent.top
             anchors.topMargin: -8
             height: 18
-            width: utilLeftLegend.implicitWidth + 12
-            color: "#161616"
-            radius: 3
+            width: Math.min(utilLeftLegend.implicitWidth + 12, Math.max(0, utilityFrame.legendAvailable
+                - (utilityFrame.rightCaptionWidth > 0 ? utilityFrame.rightCaptionWidth + 6 : 0)))
             z: 2
 
-            Text {
+            GGText { colorKey: "ui.UtilitySurface.1";
                 id: utilLeftLegend
                 anchors.centerIn: parent
+                width: Math.max(0, parent.width - 12)
                 text: "MEDIA / UTILITIES"
-                color: "#e6edf3"
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                color: RuntimeTheme.GGTheme.bright
                 font.family: "monospace"
                 font.pixelSize: 12
                 font.bold: true
@@ -353,22 +499,25 @@ Item {
             }
         }
 
-        Rectangle {
+        Item {
+            id: rightLegend
+            objectName: "utilityRightCaption"
             anchors.right: parent.right
-            anchors.rightMargin: 12
+            anchors.rightMargin: utilityFrame.legendInset
             anchors.top: parent.top
             anchors.topMargin: -8
             height: 18
-            width: utilRightLegend.implicitWidth + 12
-            color: "#161616"
-            radius: 3
+            width: utilityFrame.rightCaptionWidth
             z: 2
 
-            Text {
+            GGText { colorKey: "ui.UtilitySurface.2";
                 id: utilRightLegend
                 anchors.centerIn: parent
+                width: Math.max(0, parent.width - 12)
                 text: root.frameRightLegend
-                color: "#c8cdd4"
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                color: RuntimeTheme.GGTheme.text
                 font.family: "monospace"
                 font.pixelSize: 12
                 font.bold: true
@@ -404,10 +553,10 @@ Item {
 
                         Repeater {
                             model: ["MUSIC", "RADIO", "TV", "GAME", "FETCH"]
-                            delegate: Text {
+                            delegate: GGText { colorKey: "ui.UtilitySurface.3";
                                 required property string modelData
                                 text: modelData
-                                color: root.mode === modelData ? "#d8dee9" : "#a8b0b8"
+                                color: root.mode === modelData ? RuntimeTheme.GGTheme.text : RuntimeTheme.GGTheme.muted
                                 font.family: "monospace"
                                 font.pixelSize: 12
                                 font.bold: root.mode === modelData
@@ -424,9 +573,9 @@ Item {
                         objectName: "utilityTransport"
                         spacing: 10
 
-                        Text {
+                        GGText { colorKey: "ui.UtilitySurface.4";
                             text: "|<"
-                            color: "#c8a97e"
+                            color: RuntimeTheme.GGTheme.accent
                             font.family: "monospace"
                             font.pixelSize: 12
                             MouseArea {
@@ -435,9 +584,9 @@ Item {
                                 onClicked: root.skip(-1)
                             }
                         }
-                        Text {
+                        GGText { colorKey: "ui.UtilitySurface.5";
                             text: root.playing ? "PAUSE" : "PLAY"
-                            color: "#d8dee9"
+                            color: RuntimeTheme.GGTheme.text
                             font.family: "monospace"
                             font.pixelSize: 12
                             font.bold: true
@@ -447,9 +596,9 @@ Item {
                                 onClicked: root.playPause()
                             }
                         }
-                        Text {
+                        GGText { colorKey: "ui.UtilitySurface.6";
                             text: ">|"
-                            color: "#c8a97e"
+                            color: RuntimeTheme.GGTheme.accent
                             font.family: "monospace"
                             font.pixelSize: 12
                             MouseArea {
@@ -458,9 +607,9 @@ Item {
                                 onClicked: root.skip(1)
                             }
                         }
-                        Text {
+                        GGText { colorKey: "ui.UtilitySurface.7";
                             text: "STOP"
-                            color: "#c8cdd4"
+                            color: RuntimeTheme.GGTheme.text
                             font.family: "monospace"
                             font.pixelSize: 12
                             MouseArea {
@@ -469,34 +618,24 @@ Item {
                                 onClicked: root.stop()
                             }
                         }
-                        Text {
-                            text: "VOL " + String(root.volume)
-                            color: "#c8cdd4"
-                            font.family: "monospace"
-                            font.pixelSize: 12
-                            MouseArea {
-                                anchors.fill: parent
-                                acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: function(event) {
-                                    root.bumpVolume(event.button === Qt.RightButton ? -5 : 5)
-                                }
-                            }
-                        }
                     }
 
                     Row {
                         width: parent.width
                         spacing: 6
 
-                        Text {
+                        GGText { colorKey: "ui.UtilitySurface.8";
                             objectName: "utilityNow"
                             width: Math.max(
                                 40,
                                 parent.width
                                     - (nowMark.visible ? nowMark.width + 6 : 0)
                             )
-                            text: root.buffering
+                            text: root.status.reconnecting
+                                ? "Återansluter · " + root.status.retry_attempt + "/" + root.status.retry_limit
+                                : root.status.error
+                                ? String(root.status.error)
+                                : root.buffering
                                 ? (
                                     (root.nowTitle.length > 0
                                         ? root.nowTitle
@@ -506,18 +645,18 @@ Item {
                                 : (
                                     root.nowTitle.length > 0
                                         ? root.nowTitle
-                                        : "NOW · idle"
+                                        : (root.appAudioActive ? "GG AUDIO" : "NOW · idle")
                                 )
                             color: root.playing || root.buffering
-                                ? "#d8dee9"
-                                : "#c8cdd4"
+                                ? RuntimeTheme.GGTheme.text
+                                : RuntimeTheme.GGTheme.text
                             font.family: "monospace"
                             font.pixelSize: 12
                             font.bold: root.playing || root.buffering
                             elide: Text.ElideRight
                         }
 
-                        BufferMark {
+                        BufferMark { property string uiColorScope: "ui.widget.UtilitySurface.BufferMark.2";
                             id: nowMark
                             objectName: "utilityNowBuffer"
                             anchors.verticalCenter: parent.verticalCenter
@@ -526,7 +665,7 @@ Item {
                         }
                     }
 
-                    Text {
+                    GGText { colorKey: "ui.UtilitySurface.9";
                         width: parent.width
                         text: {
                             var who = root.nowArtist.length > 0
@@ -534,7 +673,7 @@ Item {
                                 : ""
                             return who + root.meterClock + " / " + root.meterLength
                         }
-                        color: "#c8cdd4"
+                        color: RuntimeTheme.GGTheme.text
                         font.family: "monospace"
                         font.pixelSize: 12
                         elide: Text.ElideRight
@@ -605,9 +744,10 @@ Item {
                             var litLevels = []
                             var peakLevels = []
                             var peakVisible = []
+                            var settling = false
                             for (i = 0; i < cols; i++) {
                                 var target = 0
-                                if (root.playing && rows && i < rows.length)
+                                if (root.meterActive && rows && i < rows.length)
                                     target = Math.min(1, Number(rows[i] || 0))
                                 var cur = Number(shown[i] || 0)
                                 if (target > cur)
@@ -623,7 +763,7 @@ Item {
                                 if (level >= peak) {
                                     peak = level
                                     hold = root.peakHoldTicks
-                                } else if (!root.playing) {
+                                } else if (!root.meterActive) {
                                     hold = 0
                                     peak = Math.max(0, peak - step * 2)
                                 } else if (hold > 0) {
@@ -639,10 +779,16 @@ Item {
                                     peakSeg = 0
                                 peakLevels.push(peakSeg)
                                 peakVisible.push(peak > 0.02)
+                                // Unchanged input still needs frames until the
+                                // release and peak-hold display have converged.
+                                if (Math.abs(cur - target) > 0.002 || peak > level + 0.002)
+                                    settling = true
                                 x += colW + gapX
                                 if (x >= w)
                                     break
                             }
+                            root.spectrumSettling = settling
+                            root.spectrumDirty = false
                             // Paint row-wise with one fill style per LED color.
                             // Small square cells are intentionally used here:
                             // they read as crisp LED dots and avoid thousands
@@ -704,9 +850,9 @@ Item {
                             function xAt(mhz) {
                                 return (Number(mhz) - lo) / span * w
                             }
-                            ctx.fillStyle = "#141414"
+                            ctx.fillStyle = RuntimeTheme.GGTheme.panel
                             ctx.fillRect(0, 0, w, h)
-                            ctx.strokeStyle = "#2a2a2a"
+                            ctx.strokeStyle = RuntimeTheme.GGTheme.hover
                             ctx.lineWidth = 1
                             ctx.beginPath()
                             ctx.moveTo(0, h - 1)
@@ -716,7 +862,7 @@ Item {
                             for (mhz = Math.ceil(lo); mhz <= hi; mhz++) {
                                 var tx = xAt(mhz)
                                 var major = mhz % 5 === 0
-                                ctx.strokeStyle = major ? "#6a6a6a" : "#2a2a2a"
+                                ctx.strokeStyle = major ? RuntimeTheme.GGTheme.edge : RuntimeTheme.GGTheme.hover
                                 ctx.beginPath()
                                 ctx.moveTo(tx, major ? 1 : h - 5)
                                 ctx.lineTo(tx, h - 1)
@@ -727,12 +873,12 @@ Item {
                             for (i = 0; i < marks.length; i++) {
                                 var mark = marks[i] || {}
                                 var mx = xAt(mark.mhz)
-                                ctx.fillStyle = "#8db89a"
+                                ctx.fillStyle = RuntimeTheme.GGTheme.positive
                                 ctx.fillRect(mx - 1, 2, 2, h - 3)
                             }
                             if (root.liveFreq > 0) {
                                 var nx = xAt(root.liveFreq)
-                                ctx.strokeStyle = "#c8a97e"
+                                ctx.strokeStyle = RuntimeTheme.GGTheme.accent
                                 ctx.lineWidth = 1.4
                                 ctx.beginPath()
                                 ctx.moveTo(nx, 0)
@@ -751,14 +897,16 @@ Item {
                 }
 
                 Column {
+                    id: eqControls
                     width: 132
                     height: parent.height
                     spacing: 4
 
-                    Text {
+                    GGText { colorKey: "ui.UtilitySurface.10";
+                        id: eqPresetLabel
                         width: parent.width
                         text: "EQ · " + String(root.status.eq_preset || "Flat")
-                        color: "#c8a97e"
+                        color: RuntimeTheme.GGTheme.accent
                         font.family: "monospace"
                         font.pixelSize: 12
                         elide: Text.ElideRight
@@ -779,7 +927,7 @@ Item {
                         id: eqRow
                         objectName: "utilityEq"
                         width: parent.width
-                        height: 50
+                        height: Math.max(20, eqControls.height - eqPresetLabel.implicitHeight - 26)
                         spacing: 2
 
                         Repeater {
@@ -792,17 +940,17 @@ Item {
 
                                 Rectangle {
                                     anchors.fill: parent
-                                    color: "#141414"
+                                    color: RuntimeTheme.GGTheme.panel
                                 }
 
                                 Rectangle {
                                     width: parent.width
                                     height: 1
                                     y: parent.height / 2
-                                    color: "#2a2a2a"
+                                    color: RuntimeTheme.GGTheme.hover
                                 }
 
-                                Rectangle {
+                                Rectangle { GGColorTarget { colorKey: "ui.fill.UtilitySurface.1"; }
                                     width: parent.width - 2
                                     anchors.horizontalCenter: parent.horizontalCenter
                                     height: Math.max(
@@ -812,7 +960,7 @@ Item {
                                     y: root.eqAt(eqBand.index) >= 0
                                         ? parent.height / 2 - height
                                         : parent.height / 2
-                                    color: root.eqAt(eqBand.index) >= 0 ? "#8db89a" : "#c8a97e"
+                                    color: root.eqAt(eqBand.index) >= 0 ? RuntimeTheme.GGTheme.positive : RuntimeTheme.GGTheme.accent
                                 }
 
                                 MouseArea {
@@ -844,6 +992,41 @@ Item {
                         }
                     }
 
+                    Row {
+                        objectName: "utilityMasterVolume"
+                        width: parent.width
+                        height: 18
+                        spacing: 4
+
+                        GgSlider { property string uiColorScope: "ui.widget.UtilitySurface.GgSlider.3";
+                            objectName: "utilityMasterVolumeSlider"
+                            width: 96
+                            height: parent.height
+                            from: 0
+                            to: 100
+                            stepSize: 1
+                            value: root.volume
+                            enabled: root.surfaceHost !== null
+                            Accessible.name: "GG AI Desktop huvudvolym"
+                            onMoved: root.previewVolume(value)
+                            onPressedChanged: {
+                                if (!pressed)
+                                    root.commitVolume()
+                            }
+                        }
+
+                        GGText { colorKey: "ui.UtilitySurface.11";
+                            objectName: "utilityMasterVolumeValue"
+                            width: 32
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: root.volume + "%"
+                            horizontalAlignment: Text.AlignRight
+                            color: RuntimeTheme.GGTheme.text
+                            font.family: "monospace"
+                            font.pixelSize: 11
+                        }
+                    }
+
                 }
             }
 
@@ -855,29 +1038,49 @@ Item {
                 anchors.bottom: parent.bottom
                 height: root.seekable ? 10 : 0
                 visible: root.seekable
+                activeFocusOnTab: root.seekable
+                Accessible.role: Accessible.Slider
+                Accessible.name: "Uppspelningsposition"
+                Accessible.description: root.timelineClock(root.position) + " / " + root.timelineClock(root.duration)
+                Keys.onPressed: function(event) {
+                    if (event.key === Qt.Key_Left)
+                        root.seekRelative(-10)
+                    else if (event.key === Qt.Key_Right)
+                        root.seekRelative(10)
+                    else if (event.key === Qt.Key_Home)
+                        root.seekAt(0, 1)
+                    else if (event.key === Qt.Key_End)
+                        root.seekAt(1, 1)
+                    else
+                        return
+                    event.accepted = true
+                }
 
                 Rectangle {
+                    objectName: "utilityTimelineTrack"
                     anchors.verticalCenter: parent.verticalCenter
                     width: parent.width
                     height: 4
                     radius: 2
-                    color: "#1a1a1a"
-                    border.color: "#2a2a2a"
+                    color: RuntimeTheme.GGTheme.raised
+                    border.color: RuntimeTheme.GGTheme.hover
                     border.width: 1
                 }
 
-                Rectangle {
+                Rectangle { GGColorTarget { colorKey: "ui.fill.UtilitySurface.2"; }
+                    objectName: "utilityTimelineFill"
                     anchors.verticalCenter: parent.verticalCenter
                     width: root.seekable
                         ? Math.max(0, parent.width * root.progress)
                         : 0
                     height: 4
                     radius: 2
-                    color: "#c8a97e"
+                    color: RuntimeTheme.GGTheme.accent
                     visible: root.seekable
                 }
 
-                Rectangle {
+                Rectangle { GGColorTarget { colorKey: "ui.fill.UtilitySurface.3"; }
+                    objectName: "utilityTimelineHandle"
                     anchors.verticalCenter: parent.verticalCenter
                     x: Math.max(
                         0,
@@ -886,24 +1089,50 @@ Item {
                     width: 8
                     height: 8
                     radius: 4
-                    color: "#d8dee9"
+                    color: timeline.activeFocus || root.timelineDragging ? RuntimeTheme.GGTheme.warning : RuntimeTheme.GGTheme.text
                     visible: root.seekable
                 }
 
                 MouseArea {
+                    objectName: "utilityTimelineMouse"
                     anchors.fill: parent
+                    anchors.topMargin: -4
+                    anchors.bottomMargin: -4
                     enabled: root.seekable
                     cursorShape: root.seekable
                         ? Qt.PointingHandCursor
                         : Qt.ArrowCursor
                     preventStealing: true
                     onPressed: function(event) {
-                        root.seekAt(event.x, timeline.width)
+                        timeline.forceActiveFocus()
+                        root.timelineDragging = true
+                        root.previewSeekAt(event.x, timeline.width)
                     }
                     onPositionChanged: function(event) {
                         if (pressed)
-                            root.seekAt(event.x, timeline.width)
+                            root.previewSeekAt(event.x, timeline.width)
                     }
+                    onReleased: function(event) {
+                        if (!root.timelineDragging)
+                            return
+                        root.timelineDragging = false
+                        root.seekAt(event.x, timeline.width)
+                    }
+                    onCanceled: {
+                        root.timelineDragging = false
+                        root.seekPreview = -1
+                    }
+                }
+
+                GGText { colorKey: "ui.UtilitySurface.12";
+                    visible: root.timelineDragging
+                    anchors.bottom: parent.top
+                    anchors.bottomMargin: 2
+                    x: Math.max(0, Math.min(parent.width - width, parent.width * root.progress - width / 2))
+                    text: root.timelineClock(root.position)
+                    color: RuntimeTheme.GGTheme.warning
+                    font.family: "monospace"
+                    font.pixelSize: 10
                 }
             }
         }

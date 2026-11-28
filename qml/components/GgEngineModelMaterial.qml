@@ -69,7 +69,7 @@ CustomMaterial {
     property vector2d uUvRotation: Qt.vector2d(1,0)
     property bool uUvPivoted: false
     property TextureInput uTexture: TextureInput {
-        texture: Texture { source: Qt.resolvedUrl("../game/framexml/white.png") }
+        texture: Texture { source: Qt.resolvedUrl("engine/white.png") }
     }
     shadingMode: CustomMaterial.Unshaded
     vertexShader: uSkybox ? Qt.resolvedUrl("../shaders/gg-engine-skybox.vert") : uInstanced ? Qt.resolvedUrl("../shaders/gg-engine-model-instanced.vert") : Qt.resolvedUrl("../shaders/gg-engine-model.vert")

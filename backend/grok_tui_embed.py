@@ -68,6 +68,12 @@ def cached_quick_item(
 
 
 def _descendants(pid: int) -> set[int]:
+    if os.name == "nt":
+        import psutil
+        try:
+            return {pid, *(child.pid for child in psutil.Process(pid).children(recursive=True))}
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            return {pid}
     found = {pid}
     stack = [pid]
     while stack:

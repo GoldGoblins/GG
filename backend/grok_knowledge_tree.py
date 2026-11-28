@@ -10,7 +10,9 @@ Tree growth is append-only FactStore observations bound to exact hashes.
 
 from __future__ import annotations
 
-from backend.application_paths import STATE_ROOT
+from backend.application_paths import STATE_ROOT, resource_path
+from backend.platform_files import is_link
+from backend.platform_support import workspace_root, desktop_relative_path
 
 import argparse
 import ast
@@ -19,7 +21,7 @@ import json
 import os
 import re
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 if __package__:
@@ -53,7 +55,7 @@ SolverRouterError = _solver_router.SolverRouterError
 
 
 SCHEMA = "gg.grok-knowledge-tree.v1"
-HEAD_RELATIVE = "projects/gg-ai-desktop/SOURCE-MANIFEST.json"
+HEAD_RELATIVE = desktop_relative_path("SOURCE-MANIFEST.json")
 ACTION_AUTHORITY = "NONE"
 PROMOTION_AUTHORITY = "NONE"
 CANONICAL_POLICY_CHANGE = False
@@ -61,7 +63,7 @@ MODEL_INFERENCE = False
 NETWORK = "NONE"
 
 DESKTOP_PROJECT = Path(__file__).resolve().parents[1]
-REPO_ROOT = DESKTOP_PROJECT.parents[1]
+REPO_ROOT = workspace_root()
 TREE_ROOT = Path(
     str(STATE_ROOT / 'knowledge-tree')
 )
@@ -86,7 +88,7 @@ CALL_CODE_RE = re.compile(
     r"(?:sha\s*call\s*(?:kod|code)\s*=\s*)?([0-9a-f]{8,64})",
     re.IGNORECASE,
 )
-DESKTOP_PREFIX = "projects/gg-ai-desktop/"
+DESKTOP_PREFIX = "" if DESKTOP_PROJECT == REPO_ROOT else DESKTOP_PROJECT.relative_to(REPO_ROOT).as_posix() + "/"
 
 
 class GrokKnowledgeTreeError(RuntimeError):
@@ -124,7 +126,7 @@ def load_head(*, project_root: Path | None = None) -> dict[str, Any]:
         "head_sha256": _sha256_bytes(raw),
         "files": files,
         "project_root": root,
-        "repo_root": root.parents[1],
+        "repo_root": REPO_ROOT if root == DESKTOP_PROJECT else root.parents[1],
     }
 
 
@@ -136,6 +138,21 @@ def _load_registry(head: dict[str, Any]) -> CapabilityRegistry:
         seed_path=project_root / "config" / "capability-seeds-v1.json",
         manifest_path=project_root / "SOURCE-MANIFEST.json",
     )
+
+
+def _live_path(repo: Path, relative: str) -> Path:
+    path = Path(relative)
+    if not path.parts or path.is_absolute() or PureWindowsPath(relative).drive or ".." in path.parts:
+        raise GrokKnowledgeTreeError("PATH_UNBOUND")
+    candidate = repo / path
+    if repo == REPO_ROOT and not candidate.exists() and not is_link(candidate):
+        candidate = resource_path(relative, workspace=repo)
+    if is_link(candidate):
+        raise GrokKnowledgeTreeError("PATH_UNBOUND")
+    candidate = candidate.resolve()
+    if not candidate.is_relative_to(repo):
+        raise GrokKnowledgeTreeError("PATH_UNBOUND")
+    return candidate
 
 
 def read_head_snapshot(*, tree_root: Path | None = None) -> dict[str, Any]:
@@ -238,7 +255,7 @@ def _compile_neighborhood(
 
 
 def _desktop_path(rel: str) -> str:
-    value = str(rel or "").strip().lstrip("./")
+    value = str(rel or "").strip().removeprefix("./")
     if value.startswith(DESKTOP_PREFIX):
         return value
     return DESKTOP_PREFIX + value
@@ -431,10 +448,14 @@ def call_hashes(
             }
         hit = next(iter(unique.values()))
         rel = str(hit["path"])
-        if rel.startswith(DESKTOP_PREFIX):
-            live_path = repo / rel
-        else:
-            live_path = repo / rel
+        try:
+            live_path = _live_path(repo, rel)
+        except (OSError, ValueError, GrokKnowledgeTreeError):
+            return {"schema": SCHEMA, "status": "STALE_BLOCKED", "reason": "PATH_UNBOUND",
+                    "head_sha256": head["head_sha256"], "action_authority": ACTION_AUTHORITY}
+        if hit["kind"] == "source" and not live_path.is_file():
+            return {"schema": SCHEMA, "status": "STALE_BLOCKED", "reason": "SOURCE_UNAVAILABLE",
+                    "head_sha256": head["head_sha256"], "action_authority": ACTION_AUTHORITY}
         if live_path.is_file():
             live_sha = _sha256_file(live_path)
             if live_sha != hit["sha256"]:
@@ -473,6 +494,7 @@ def lookup(
     *,
     object_id: str = "ws.tui.grok",
     project_root: Path | None = None,
+    allow_hash_calls: bool = True,
 ) -> dict[str, Any]:
     text = " ".join(str(query or "").split())
     if not text or len(text) > MAX_QUERY:
@@ -485,11 +507,11 @@ def lookup(
     files = head["files"]
     try:
         registry = _load_registry(head)
-    except CapabilityRegistryError as exc:
+    except (CapabilityRegistryError, OSError) as exc:
         return {
             "schema": SCHEMA,
             "status": "STALE_BLOCKED",
-            "reason": str(exc),
+            "reason": str(exc) if isinstance(exc, CapabilityRegistryError) else "CAPABILITY_SOURCE_UNAVAILABLE",
             "head_relative": HEAD_RELATIVE,
             "head_sha256": head["head_sha256"],
             "action_authority": ACTION_AUTHORITY,
@@ -542,7 +564,7 @@ def lookup(
         "working_set": route.get("working_set"),
         "why": route.get("why"),
     }
-    codes = extract_call_codes(text)
+    codes = extract_call_codes(text) if allow_hash_calls else ()
     if codes:
         resolved = call_hashes(
             codes,
@@ -688,14 +710,14 @@ def record(
     kind_value = str(kind or "").strip().lower()
     if kind_value not in RECORD_KINDS:
         raise GrokKnowledgeTreeError("RECORD_KIND_INVALID")
-    rel = str(relative_path or "").strip().lstrip("./")
+    rel = str(relative_path or "").strip().removeprefix("./")
     if not rel or len(rel) > MAX_PATH or ".." in Path(rel).parts:
         raise GrokKnowledgeTreeError("PATH_INVALID")
 
     head = load_head(project_root=project_root)
     repo = head["repo_root"]
-    candidate = (repo / rel).resolve()
-    if not candidate.is_relative_to(repo) or not candidate.is_file():
+    candidate = _live_path(repo, rel)
+    if not candidate.is_file():
         raise GrokKnowledgeTreeError("PATH_UNBOUND")
     live_sha = _sha256_file(candidate)
     manifest_key = rel

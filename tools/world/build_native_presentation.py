@@ -2,7 +2,7 @@
 from __future__ import annotations
 import argparse, hashlib, json, os, shutil, subprocess, tempfile
 from pathlib import Path
-from build_native_world import TOOLS, FLAGS
+from build_native_world import TOOLS, FLAGS, native_directory
 PROJECT=Path(__file__).resolve().parents[2]
 SOURCE=PROJECT/'native/presentation'
 
@@ -13,6 +13,11 @@ def digest():
     return d.hexdigest()
 
 def build(output, sanitize=False):
+    if os.name == 'nt':
+        if sanitize:
+            raise RuntimeError('The Windows build does not provide the Linux sanitizer profile')
+        from build_windows_native import build_cpp
+        return build_cpp('presentation', output, digest)
     compiler=shutil.which('g++') or str(TOOLS/'usr/bin/g++')
     extra=[]
     if not shutil.which('g++'):
@@ -50,5 +55,5 @@ def build(output, sanitize=False):
     return {'status':'PASS',**manifest}
 
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('--output',type=Path,default=PROJECT/'backend/native/linux-x86_64');p.add_argument('--sanitize',action='store_true')
+    p=argparse.ArgumentParser();p.add_argument('--output',type=Path,default=native_directory(PROJECT));p.add_argument('--sanitize',action='store_true')
     a=p.parse_args();print(json.dumps(build(a.output,a.sanitize)))

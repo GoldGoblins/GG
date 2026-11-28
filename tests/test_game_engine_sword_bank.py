@@ -67,7 +67,7 @@ const straight=[];context.emitWeaponClouds(straight,'ARCANE',{base:curved.base,t
 assert.equal(straight.length,14);assert(straight.every(p=>Math.abs(p.x)<.10));
 console.log('CURVED_SWORD_ENCHANT=PASS');
 '''
-    subprocess.run(['node','-e',script,str(ROOT/'qml/game/WorldFx.js')],check=True)
+    subprocess.run(['node','-e',script,str(ROOT/'qml/components/engine/WorldFx.js')],check=True)
     print('SWORD_BANK=PASS: 36 distinct painted meshes, stable sources, physical length differences, local blade paths and unchanged runtime instance budget')
 
 if __name__=='__main__':main()

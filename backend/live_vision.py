@@ -20,6 +20,8 @@ import sys
 import threading
 import time
 from urllib.parse import urlparse
+from backend.platform_support import find_executable
+from backend import sensitive_ui_guard
 
 PROJECT = Path(__file__).resolve().parents[1]
 TARGET_FPS = 25
@@ -34,6 +36,8 @@ SESSION_SECONDS = 4 * 60 * 60
 
 def ram_root() -> Path:
     """Refuse a disk fallback; the socket, status and view files use tmpfs."""
+    if os.name == "nt":
+        raise RuntimeError("RAM-only screen capture is not available on Windows.")
     runtime = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
     candidates = [runtime / "gg-eyes", Path(f"/dev/shm/gg-eyes-{os.getuid()}")]
     mounts = []
@@ -56,6 +60,7 @@ def ram_root() -> Path:
 
 
 def atomic_ram_file(name: str, data: bytes) -> Path:
+    if name.endswith('.jpg'):sensitive_ui_guard.require_capture_allowed()
     if Path(name).name != name or not name.endswith((".json", ".jpg")):
         raise ValueError("Invalid observation filename")
     root = ram_root()
@@ -102,6 +107,8 @@ class FrameRing:
 
     def append(self, data: bytes, width: int, height: int, pts: float | None,
                *, captured: float | None = None) -> None:
+        try:sensitive_ui_guard.require_capture_allowed()
+        except RuntimeError:self.clear();raise
         now = time.monotonic() if captured is None else captured
         with self.lock:
             if len(data) > MAX_FRAME_BYTES:
@@ -132,6 +139,8 @@ class FrameRing:
                     "storage": "RAM", "model_analysis_fps": None}
 
     def observation(self, *, seconds: float = 0, fps: float = 25, age: float = 0) -> dict:
+        try:sensitive_ui_guard.require_capture_allowed()
+        except RuntimeError:self.clear();raise
         now = time.monotonic()
         seconds, fps, age = float(seconds), float(fps), float(age)
         if not all(math.isfinite(v) for v in (seconds, fps, age)):
@@ -182,6 +191,12 @@ def _recv_exact(sock: socket.socket, length: int) -> bytes:
 
 
 def request(op: str, *, timeout: float = 8, **parameters) -> dict:
+    guard_token=sensitive_ui_guard.capture_token() if op not in {'status','stop'} else None
+    if os.name == "nt":
+        from backend.windows_vision import request as windows_request
+        return windows_request(op, timeout=timeout, **parameters)
+    if parameters.pop('target','screen')!='screen':
+        raise RuntimeError('Desktop-window capture is currently supported on Windows; select screen explicitly here.')
     with socket.socket(socket.AF_UNIX) as sock:
         sock.settimeout(timeout)
         sock.connect(str(ram_root() / "capture.sock"))
@@ -193,10 +208,15 @@ def request(op: str, *, timeout: float = 8, **parameters) -> dict:
         result = json.loads(_recv_exact(sock, size))
     if not result.get("ok"):
         raise RuntimeError(result.get("error", "Screen request failed"))
+    if guard_token is not None:sensitive_ui_guard.require_capture_allowed(guard_token)
     return result["result"]
 
 
 def ensure_service() -> None:
+    sensitive_ui_guard.require_capture_allowed()
+    if os.name == "nt":
+        # Windows observations use short-lived, bounded child processes.
+        return
     import fcntl
     root = ram_root()
     with (root / "launch.lock").open("a") as lock:
@@ -223,6 +243,9 @@ def ensure_service() -> None:
 
 
 def ui_status() -> str:
+    if os.name == "nt":
+        from backend.windows_vision import status
+        return json.dumps(status(), ensure_ascii=False)
     try:
         path = ram_root() / "status.json"
         value = json.loads(path.read_text()) if path.stat().st_size < 8192 else {}
@@ -242,6 +265,7 @@ def stop_if_running() -> None:
 
 def image_parts(observation: dict, *, sequence: bool = False, crop: list[int] | None = None) -> list[dict]:
     """Return images directly to MCP; contact sheets preserve every selected frame."""
+    guard_token=sensitive_ui_guard.capture_token()
     from PIL import Image, ImageDraw
     frames = observation["frames"]
     meta = {k: v for k, v in observation.items() if k != "frames"}
@@ -264,15 +288,29 @@ def image_parts(observation: dict, *, sequence: bool = False, crop: list[int] | 
             meta["timeline"][0].update(width=w, height=h)
         source_size = meta.get("source_size")
         position = meta.get("source_position") or [0, 0]
-        if source_size and original_width and original_height:
+        if meta.get('target')=='desktop' and source_size and original_width and original_height:
+            mapping=meta.get('image_to_window')
+            if not isinstance(mapping,dict):raise ValueError('Missing app-local image mapping')
+            sx,sy=mapping['scale'];ox,oy=mapping['offset']
+            scale_x,scale_y=source_size[0]/original_width,source_size[1]/original_height
+            meta['image_to_window']={**mapping,'scale':[sx*scale_x,sy*scale_y],
+                'offset':[ox+crop_x*scale_x*sx,oy+crop_y*scale_y*sy]}
+            meta.pop('image_to_monitor',None)
+        elif source_size and original_width and original_height:
             scale_x, scale_y = source_size[0] / original_width, source_size[1] / original_height
             meta["image_to_monitor"] = {
-                "coordinate_space": "monitor logical coordinates; subtract the app window origin for app-local clicks",
+                "coordinate_space": meta.get("source_coordinate_space",
+                    "monitor logical coordinates; subtract the app window origin for app-local clicks"),
                 "scale": [scale_x, scale_y],
                 "offset": [position[0] + crop_x * scale_x, position[1] + crop_y * scale_y]}
         parts[0]["text"] = json.dumps(meta, ensure_ascii=False)
         parts.append({"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(data).decode()})
+        sensitive_ui_guard.require_capture_allowed(guard_token)
         return parts
+    if meta.get('target')=='desktop':
+        meta['source_to_window']=meta.pop('image_to_window',None)
+        meta['sequence_coordinate_space']='Contact-sheet previews; request frame for app-local pointer coordinates.'
+        parts[0]['text']=json.dumps(meta,ensure_ascii=False)
     for first in range(0, len(frames), 25):
         group = frames[first:first + 25]
         columns = min(5, len(group))
@@ -288,11 +326,13 @@ def image_parts(observation: dict, *, sequence: bool = False, crop: list[int] | 
         stream = io.BytesIO()
         board.save(stream, "JPEG", quality=90)
         parts.append({"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(stream.getvalue()).decode()})
+    sensitive_ui_guard.require_capture_allowed(guard_token)
     return parts
 
 
 def export_parts(parts: list[dict]) -> dict:
     """Fixed RAM filenames for this session's file-based image tool."""
+    guard_token=sensitive_ui_guard.capture_token()
     paths = []
     for index, part in enumerate(p for p in parts if p["type"] == "image"):
         path = atomic_ram_file(f"view-{index}.jpg", base64.b64decode(part["data"]))
@@ -300,18 +340,41 @@ def export_parts(parts: list[dict]) -> dict:
     for path in ram_root().glob("view-*.jpg"):
         if str(path) not in paths:
             path.unlink(missing_ok=True)
+    sensitive_ui_guard.require_capture_allowed(guard_token)
     return {"images": paths, "metadata": [json.loads(p["text"]) for p in parts if p["type"] == "text"]}
 
 
-def video_observation(source: str, *, start: float = 0, seconds: float = 2, fps: float = 25) -> dict:
+def video_observation(source: str, *, start: float = 0, seconds: float = 2, fps: float = 25,
+                      on_frame=None, cancelled=None) -> dict:
     """Decode only a requested interval, through pipes, with decoder timestamps.
 
     URLs resolve to media streams; no browser cookies, recording, model
     weights or paid service are needed. This supplies visual evidence, not
     an automatic claim that an entire video has been watched or understood.
     """
+    guard_token=sensitive_ui_guard.capture_token()
     import re
     import shutil
+    cancellation = threading.Event()
+
+    def cancellation_requested():
+        if cancellation.is_set():
+            return True
+        try:
+            requested = cancelled is not None and bool(cancelled())
+        except BaseException:
+            # A broken cancellation channel must not leave a decoder running.
+            requested = True
+        if requested:
+            cancellation.set()
+        return requested
+
+    def check_cancelled():
+        sensitive_ui_guard.require_capture_allowed(guard_token)
+        if cancellation_requested():
+            raise RuntimeError("Video observation stopped: CANCELLED")
+
+    check_cancelled()
     start, seconds, fps = float(start), float(seconds), float(fps)
     if not all(math.isfinite(v) for v in (start, seconds, fps)) or start < 0 or not 0 < seconds <= 6 or not 1 <= fps <= 25:
         raise ValueError("Video interval must be 0–6 seconds at 1–25 fps")
@@ -322,27 +385,41 @@ def video_observation(source: str, *, start: float = 0, seconds: float = 2, fps:
     stream_source = source
     headers = {}
     if parsed.scheme in {"http", "https"}:
-        downloader = shutil.which("yt-dlp")
+        downloader = find_executable("yt-dlp")
         if not downloader:
             raise RuntimeError("yt-dlp is not installed")
-        try:
-            completed = subprocess.run([downloader, "--no-cache-dir", "--no-playlist", "--skip-download",
-                                        "--no-warnings", "--dump-single-json", "-f",
-                                        "best[height<=720]/bestvideo[height<=720]/best", "--", source],
-                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60)
-        except subprocess.TimeoutExpired:
-            raise RuntimeError("Videolänken svarade inte inom en minut.") from None
-        if completed.returncode:
+        resolver = [downloader, "--no-cache-dir", "--no-playlist", "--skip-download",
+                    "--no-warnings", "--dump-single-json", "-f",
+                    "best[height<=720]/bestvideo[height<=720]/best", "--", source]
+        if cancelled is not None:
+            from backend.platform_process import run_bounded
+            code, resolved, _, trigger = run_bounded(resolver, timeout=60,
+                max_output_bytes=4 * 1024 * 1024, cancelled=cancellation_requested)
+            check_cancelled()
+            if trigger == "CANCELLED":
+                raise RuntimeError("Video observation stopped: CANCELLED")
+            if trigger == "TIMEOUT":
+                raise RuntimeError("Videolänken svarade inte inom en minut.")
+            if trigger != "NONE":
+                raise RuntimeError("Videolänken kunde inte öppnas. Ingen film sparades.")
+        else:
+            try:
+                completed = subprocess.run(resolver, stdout=subprocess.PIPE,
+                                           stderr=subprocess.DEVNULL, timeout=60)
+            except subprocess.TimeoutExpired:
+                raise RuntimeError("Videolänken svarade inte inom en minut.") from None
+            code, resolved = completed.returncode, completed.stdout
+        if code:
             raise RuntimeError("Videolänken kunde inte öppnas. Ingen film sparades.")
-        metadata = json.loads(completed.stdout)
+        metadata = json.loads(resolved)
         stream_source = metadata.get("url", "")
         if urlparse(stream_source).scheme not in {"http", "https"}:
             raise RuntimeError("The link did not resolve to a media stream")
         title, duration = metadata.get("title", ""), metadata.get("duration")
         headers = metadata.get("http_headers", {})
-    elif parsed.scheme or not Path(source).is_file():
+    elif (parsed.scheme and not (os.name == 'nt' and Path(source).is_absolute())) or not Path(source).is_file():
         raise ValueError("Use a public video URL or an existing local video file")
-    command = [shutil.which("ffmpeg") or "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "info"]
+    command = [find_executable("ffmpeg") or "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "info"]
     if parsed.scheme in {"http", "https"}:
         command += ["-rw_timeout", "15000000"]
         safe_headers = {k: v for k, v in headers.items() if k.lower() in {"user-agent", "referer", "origin"}
@@ -352,26 +429,54 @@ def video_observation(source: str, *, start: float = 0, seconds: float = 2, fps:
     command += ["-ss", str(start), "-i", stream_source, "-t", str(seconds), "-an", "-sn",
                 "-vf", f"fps={fps},scale=w='min(1600,iw)':h=-2,showinfo",
                 "-c:v", "mjpeg", "-q:v", "3", "-f", "image2pipe", "pipe:1"]
+    check_cancelled()
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     frames, timestamps = [], {}
     pending = bytearray()
     byte_count = 0
     exceeded = False
     timed_out = threading.Event()
+    watcher_stop = threading.Event()
+
+    def kill_decoder():
+        if process.poll() is None:
+            try:
+                process.kill()
+            except OSError:
+                # Exit can race the watchdog; never target a different process.
+                pass
+
     def expire():
         timed_out.set()
-        process.kill()
+        kill_decoder()
     timer = threading.Timer(60, expire)
-    timer.start()
+
     def read_timestamps():
-        for raw in process.stderr:
-            match = re.search(rb"n:\s*(\d+).*?pts_time:([\d.eE+-]+)", raw)
-            if match and int(match[1]) < 151:
-                timestamps[int(match[1])] = start + float(match[2])
+        try:
+            for raw in process.stderr:
+                match = re.search(rb"n:\s*(\d+).*?pts_time:([\d.eE+-]+)", raw)
+                if match and int(match[1]) < 151:
+                    timestamps[int(match[1])] = start + float(match[2])
+        except (OSError, ValueError):
+            pass
+
+    def watch_cancellation():
+        while not watcher_stop.wait(0.05):
+            if cancellation_requested():
+                kill_decoder()
+                return
+
     reader = threading.Thread(target=read_timestamps, daemon=True)
-    reader.start()
+    watcher = (threading.Thread(target=watch_cancellation, daemon=True)
+               if cancelled is not None else None)
     try:
+        timer.start()
+        reader.start()
+        if watcher is not None:
+            watcher.start()
+        check_cancelled()
         while chunk := process.stdout.read(65536):
+            check_cancelled()
             pending.extend(chunk)
             if len(pending) > MAX_FRAME_BYTES:
                 exceeded = True
@@ -389,17 +494,26 @@ def video_observation(source: str, *, start: float = 0, seconds: float = 2, fps:
                     process.kill()
                     break
                 frames.append({"seq": len(frames) + 1, "age_ms": 0, "jpeg": base64.b64encode(data).decode()})
+                if on_frame is not None:
+                    on_frame(frames=len(frames), last_frame_at=time.monotonic(), received_fps=0)
             if exceeded:
                 break
         process.wait(timeout=5)
-        reader.join(timeout=2)
     finally:
+        watcher_stop.set()
         timer.cancel()
         if process.poll() is None:
-            process.kill()
+            kill_decoder()
             process.wait(timeout=5)
+        if watcher is not None and watcher.ident is not None:
+            watcher.join(timeout=1)
+        if reader.ident is not None:
+            reader.join(timeout=1)
+        if timer.ident is not None:
+            timer.join(timeout=1)
         process.stdout.close()
         process.stderr.close()
+    check_cancelled()
     if exceeded or timed_out.is_set():
         raise RuntimeError("Videosekvensen nådde minnes- eller tidsgränsen. Välj ett kortare avsnitt.")
     if process.returncode or not frames:

@@ -117,7 +117,8 @@ class Presentation(QObject):
 
     @staticmethod
     def _addon_roots(key):
-        state=Path(__import__('os').environ.get('XDG_STATE_HOME',str(Path.home()/'.local/state')))/'goldgoblins/gg-game/addons'
+        from backend.application_paths import STATE_HOME
+        state=Path(__import__('os').environ.get('XDG_STATE_HOME',str(STATE_HOME)))/'goldgoblins/gg-game/addons'
         if key is None:return state,state
         import uuid
         if not isinstance(key,str) or uuid.UUID(key).hex!=key:raise ValueError('Invalid local character UI profile')
@@ -1092,6 +1093,8 @@ class Presentation(QObject):
     def attachCanvas(self,item,standalone):
         if not self.full_ui:return
         from backend.game_engine_adapter_canvas import GgEngineCanvas
+        # Keep the QML parent wrapper alive alongside its Python canvas.
+        self._canvas_parent=item
         self._canvas=GgEngineCanvas(self,item,0 if standalone else 174);self._canvas.sync(self.lua.rows)
         self._canvas.setCursorMode(getattr(self,'_cursor_mode','Point'))
         self.graphics.attach(standalone)

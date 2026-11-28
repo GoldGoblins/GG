@@ -18,6 +18,9 @@ HOLE_NAME = "workspaceTmogHole"
 
 
 def _tmog_xids(pids: set[int]) -> list[int]:
+    if os.name == "nt":
+        from backend.windows_windows import window_ids
+        return window_ids(pids)
     if not XPROP.is_file() or not pids:
         return []
     try:

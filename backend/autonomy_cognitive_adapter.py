@@ -7,6 +7,9 @@ Goal/WHY, hypothesis and state-revalidation operations to them.
 """
 
 from __future__ import annotations
+from backend.application_paths import resource_path
+from backend.bound_source_platform import adapt_bound_sources, prepare_bound_namespace
+from backend.platform_support import workspace_root
 
 import hashlib
 import importlib.util
@@ -20,8 +23,8 @@ except ImportError:
     import autonomy_contract as contract  # type: ignore
 
 PROJECT = Path(__file__).resolve().parents[1]
-REPO = PROJECT.parents[1]
-COGNITIVE_ROOT = REPO / "cognitive-core"
+REPO = workspace_root()
+COGNITIVE_ROOT = resource_path("cognitive-core", workspace=REPO)
 
 SOURCE_LOCK = {
     "gg_cognitive_contract.py":
@@ -75,8 +78,9 @@ def _load(name: str) -> ModuleType:
     if spec is None or spec.loader is None:
         raise CognitiveAdapterError("COGNITIVE_IMPORT_SPEC_FAILED:" + name)
     module = importlib.util.module_from_spec(spec)
+    prepare_bound_namespace(module.__dict__)
     spec.loader.exec_module(module)
-    return module
+    return adapt_bound_sources(module)
 
 
 def load_stack() -> dict[str, ModuleType]:

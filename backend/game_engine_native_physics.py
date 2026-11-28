@@ -4,6 +4,7 @@ The engine works in metres, kilograms and seconds, with Y up and x,y,z,w
 quaternions. No assets, network downloads or builds occur at runtime.
 """
 from __future__ import annotations
+from backend.platform_support import native_directory, native_library_name
 
 import ctypes as C
 from functools import wraps
@@ -107,11 +108,11 @@ def library():
         if not _attempted:
             _attempted = True
             try:
-                if (platform.system(), platform.machine()) != ("Linux", "x86_64"):
-                    raise PhysicsError("packaged physics backend requires Linux x86_64")
-                root = PROJECT / "backend/native/linux-x86_64"
+                if os.name != "nt" and (platform.system(), platform.machine()) != ("Linux", "x86_64"):
+                    raise PhysicsError("unsupported native physics platform")
+                root = native_directory(PROJECT)
                 receipt = json.loads((root / "physics-build.json").read_text())
-                binary = root / "libgg_physics.so"
+                binary = root / native_library_name("gg_physics")
                 if receipt.get("abi") != 1 or receipt.get("precision") != "DOUBLE_POSITIONS" or receipt.get("source_sha256") != source_digest():
                     raise PhysicsError("physics source/build mismatch")
                 if receipt.get("binary_sha256") != hashlib.sha256(binary.read_bytes()).hexdigest():

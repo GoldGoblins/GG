@@ -1,5 +1,14 @@
 from __future__ import annotations
 
+from backend.platform_files import (
+    secure_open,
+)
+from backend.platform_support import (
+    private_runtime_root,
+    workspace_root,
+)
+
+
 import json
 import os
 import subprocess
@@ -34,7 +43,7 @@ MAX_RESULT_CHARS = 1200
 EXECUTE_TIMEOUT_SECONDS = 60
 VERIFICATION_TIMEOUT_SECONDS = 180
 PROJECT = Path(__file__).resolve().parents[1]
-REPO_ROOT = PROJECT.parents[1]
+REPO_ROOT = workspace_root()
 RUNNER = PROJECT / "backend" / "safe_tool_runner.py"
 
 
@@ -204,7 +213,7 @@ def continuation_prompt(result: dict[str, str]) -> str:
 
 
 def execute_information_tool(parsed: dict[str, object]) -> dict[str, str]:
-    runtime = Path(f"/run/user/{os.getuid()}").resolve(strict=True)
+    runtime = private_runtime_root()
     request_id = "tool-" + uuid.uuid4().hex
     request = tool_contract.validate_request(
         {
@@ -219,7 +228,7 @@ def execute_information_tool(parsed: dict[str, object]) -> dict[str, str]:
     request_path = runtime / ("gg-workbench-tool-request." + nonce + ".json")
     evidence.mkdir(mode=0o700, exist_ok=False)
     payload = (tool_contract.canonical_request_json(request) + "\n").encode("utf-8")
-    fd = os.open(request_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    fd = secure_open(request_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as handle:
         handle.write(payload)
         handle.flush()

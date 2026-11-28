@@ -18,7 +18,7 @@ def main():
         qml.write_text('''import QtQuick
 import QtQuick.Window
 import QtQuick3D
-import "'''+(ROOT/'qml/game/WorldFx.js').as_uri()+'''" as WorldFx
+import "'''+(ROOT/'qml/components/engine/WorldFx.js').as_uri()+'''" as WorldFx
 Window {id:window;width:600;height:400;visible:true;property bool lightOn:false
  View3D {anchors.fill:parent
   environment:SceneEnvironment {clearColor:"#102030";backgroundMode:SceneEnvironment.Color}

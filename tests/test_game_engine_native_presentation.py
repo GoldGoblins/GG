@@ -16,6 +16,8 @@ def samples(data):
 def rms(rows):return math.sqrt(sum(x*x for x in rows)/len(rows))
 def row(**overrides):return {'id':'a','x':1,'y':2,'z':3,'scale':1,'yaw':0,**overrides}
 def lua():
+    if not (PROJECT/'qml/game/lua/host.lua').is_file():
+        raise unittest.SkipTest('Requires the optional game Lua host content')
     vm=core.Lua();vm.execute((PROJECT/'qml/game/lua/host.lua').read_text());return vm
 
 class PresentationTests(unittest.TestCase):
@@ -101,6 +103,7 @@ class PresentationTests(unittest.TestCase):
             p=root/'x.toc';p.write_text('\ufeff## Interface: 1\r\nb.lua\r\na.lua\n');m,paths=load_toc(p);self.assertEqual([x.name for x in paths],['b.lua','a.lua'])
             p.write_text('## Interface: 1\n../outside.lua\n')
             with self.assertRaises(ValueError):load_toc(p)
+    @unittest.skipUnless((PROJECT/'qml/game/lua/host.lua').is_file(), 'Requires the optional game Lua host content')
     def test_qt_presentation_real_data_offline(self):
         p=Presentation(device=False)
         snapshot={'state':'RUNNING','player':{'x':4,'y':0,'z':8,'yaw':0,'time_s':1,'speed':2,'grounded':True,'biome':'FOREST','last_ability':'','last_ability_time':0},'combat_live':{'resource':90,'player':{'health':80}}}
@@ -117,6 +120,7 @@ class PresentationTests(unittest.TestCase):
         m.modelReset.connect(lambda:resets.append(True));m.dataChanged.connect(lambda *args:changed.append(True))
         m.sync([{'id':'p','text':'a'}]);m.sync([{'id':'p','text':'b'}]);m.sync([{'id':'p','text':'b'}])
         self.assertEqual(len(resets),1);self.assertEqual(len(changed),1);self.assertEqual(m.data(m.index(0),m.ROLE)['text'],'b')
+    @unittest.skipUnless((PROJECT/'qml/game/audio/music.wav').is_file(), 'Requires the optional game audio content')
     def test_gameplay_drives_step_attack_damage_and_pause(self):
         p=Presentation(device=False)
         snapshot={'state':'RUNNING','player':{'x':0,'y':0,'z':0,'time_s':1,'grounded':True,'last_ability':'','last_ability_time':0},'combat_live':{'player':{'health':100}}}
@@ -126,6 +130,7 @@ class PresentationTests(unittest.TestCase):
         snapshot['state']='PAUSED';p.last_update=0;p.update(snapshot)
         p.audio.render(16384);self.assertLess(rms(samples(p.audio.render(2048))),1e-6)
         self.assertFalse(p.errors,p.errors);p.close()
+    @unittest.skipUnless((PROJECT/'tools/package_gg_game_release.py').is_file(), 'Requires the optional game release packager')
     def test_packaged_native_runtime_relocates(self):
         spec=importlib.util.spec_from_file_location('packager',PROJECT/'tools/package_gg_game_release.py');module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
         files=module.package_files();required=['backend/native/linux-x86_64/libgg_presentation.so','backend/native/linux-x86_64/libgg_engine_ui.so','backend/native/linux-x86_64/libgg_engine_formats.so','native/engine-formats/LICENSE-MIT','native/engine-formats/LICENSE-APACHE','qml/game/lua/host.lua','qml/game/framexml/GGExplorer/Explorer.xml','qml/game/audio/music.wav','qml/shaders/gg-ground-cover.frag','native/presentation/lua/lapi.c','backend/licenses/engine-lua-MIT.txt','backend/game_engine_adapter_models.py','backend/game_engine_adapter_gameplay.py','backend/game_engine_adapter_bank.py','backend/game_engine_adapter_merchant.py','backend/game_engine_actions.py','backend/game_engine_adapter_addon_sources.py','backend/game_engine_audio_short.py','qml/components/GgEngineModelPane.qml','qml/components/GgEngineModelMaterial.qml']

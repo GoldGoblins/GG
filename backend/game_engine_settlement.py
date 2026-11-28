@@ -19,7 +19,7 @@ def catalog():
         # A desktop installation can have no authored project content yet.
         return {'schema':'gg.settlement.v1','id':'','coordinates':'metres',
                 'places':[],'fixtures':[],'routines':[],'roads':[],'fences':[]}
-    document=json.loads(SOURCE.read_text())
+    document=json.loads(SOURCE.read_text(encoding='utf-8'))
     if document['schema']!='gg.settlement.v1':raise ValueError('invalid settlement map')
     return document
 
@@ -110,4 +110,7 @@ def mesh_data(kind):
 def build_geometry(kind):
     from backend.game_engine_geometry import _build_colored_geometry
     vertices,indices=mesh_data(kind)
+    # A valid empty map has no mesh. Returning a null geometry also keeps an
+    # exception from crossing a QObject-returning QML slot during creation.
+    if not vertices or not indices:return None
     return _build_colored_geometry('gameSandover'+kind.title(),vertices,indices)

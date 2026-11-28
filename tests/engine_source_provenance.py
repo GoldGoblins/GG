@@ -2,8 +2,9 @@
 from pathlib import Path
 import hashlib
 import json
+from backend.application_paths import DATA_ROOT
 
-UPSTREAM = Path('/home/GG/.local/share/goldgoblins/gg-ai-desktop/game-engine/engine-reference-upstream')
+UPSTREAM = DATA_ROOT/'game-engine/engine-reference-upstream'
 
 
 def assert_source_integrity(test, root):

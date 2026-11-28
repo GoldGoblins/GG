@@ -15,7 +15,8 @@ from backend import web_surface
 
 SCHEMA = "gg.sftp-operator-config.v1"
 GENERAL_ACTION_AUTHORITY = "NONE"
-SFTP_BIN = Path("/usr/bin/sftp")
+from backend.platform_support import executable_path
+SFTP_BIN = Path(executable_path("sftp"))
 ROOT = Path(str(STATE_ROOT / 'sftp-operator'))
 CONFIG_NAME = "config.json"
 STAGING_NAME = "staging"

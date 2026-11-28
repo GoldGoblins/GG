@@ -1,5 +1,13 @@
 from __future__ import annotations
 
+from backend.platform_files import (
+    secure_open,
+)
+from backend.platform_support import (
+    private_runtime_root,
+)
+
+
 import codecs
 import os
 from pathlib import Path
@@ -260,9 +268,9 @@ class GrokWorkerTransport(QObject):
         dump_session_state(session_id, SESSION_STATE_PATH)
 
     def _write_prompt(self, prompt: str) -> Path:
-        runtime = Path(f"/run/user/{os.getuid()}").resolve(strict=True)
+        runtime = private_runtime_root()
         path = runtime / ("gg-grok-worker-prompt." + new_session_id()[:12] + ".txt")
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        fd = secure_open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(prompt)
             if not prompt.endswith("\n"):

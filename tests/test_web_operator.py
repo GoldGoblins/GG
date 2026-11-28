@@ -19,7 +19,7 @@ class WebOperatorTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory(
             prefix="gg-web-op-",
-            dir=Path("/run/user") / str(os.getuid()),
+            dir=None if os.name == "nt" else Path("/run/user") / str(os.getuid()),
         )
         self.saved = op.ROOT
         op.ROOT = Path(self.tmp.name)

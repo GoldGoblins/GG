@@ -3272,7 +3272,7 @@ def _geometry_from_authored_world_glb(
     return _build_colored_geometry("gameAuthoredWorld_%s" % kind.lower(), vertices, indices)
 
 
-def _build_world_prop_geometry(kind: Any, variant: int = 0) -> QQuick3DGeometry:
+def _build_world_prop_geometry(kind: Any, variant: int = 0) -> QQuick3DGeometry | None:
     """Build a shared world-prop family with four deterministic visual variants."""
     palette = _asset_mesh_palette()
     wanted = str(kind or "PROP").strip().upper()

@@ -1,5 +1,8 @@
 pragma ComponentBehavior: Bound
 
+
+import "." as RuntimeTheme
+import "GGPalette.js" as BasePalette
 import QtQuick
 
 FocusScope {
@@ -12,10 +15,16 @@ FocusScope {
     // Both engines use the same terminal surface and input styling.  The
     // identity only selects which PTY receives paste/shortcut events.
     property string terminalId: "ws.tui.grok"
+    // TerminalGrid uses this space exclusively for the scrollbar.
+    property real terminalRightInset: terminalScrollBar.width
     property int scrollOffset: 0
     property int scrollMaximum: 0
     property int scrollPage: 1
     property string noticeText: ""
+    property string clipboardNoticeText: ""
+    readonly property bool restoringChat: Boolean(root.surfaceHost
+        && root.surfaceHost.startupChatRestoring
+        && root.surfaceHost.startupChatTerminal === root.terminalId)
 
     function applyScrollMetrics(offset, maximum, page) {
         var safeMaximum = Math.max(0, Number(maximum) || 0)
@@ -112,6 +121,16 @@ FocusScope {
         }
     }
 
+    Connections {
+        target: root.surfaceHost
+        // A QML reload may precede the backend restart after an update.
+        ignoreUnknownSignals: true
+        function onChatClipboardNotice(id, text) {
+            if (id === root.terminalId)
+                root.clipboardNoticeText = String(text || "")
+        }
+    }
+
     Item {
         objectName: "grokTuiPrompt"
         anchors.left: parent.left
@@ -163,20 +182,98 @@ FocusScope {
         z: 1200
         visible: root.noticeText.length > 0
         color: "#24292f"
-        border.color: "#6a6a6a"
+        border.color: RuntimeTheme.GGTheme.edge
         border.width: 1
         radius: 3
 
-        Text {
+        GGText { colorKey: "ui.GrokTuiHole.1";
             id: noticeLabel
             anchors.fill: parent
             anchors.margins: 6
             text: root.noticeText
-            color: "#e6edf3"
+            color: RuntimeTheme.GGTheme.bright
             font.family: "monospace"
             font.pixelSize: 12
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
+        }
+    }
+
+    Rectangle {
+        objectName: "chatClipboardNotice"
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.leftMargin: 8
+        anchors.rightMargin: 8
+        anchors.bottomMargin: 72
+        height: clipboardNoticeLabel.implicitHeight + 16
+        z: 1200
+        visible: root.clipboardNoticeText.length > 0
+        color: "#30251b"
+        border.color: RuntimeTheme.GGTheme.accent
+        border.width: 1
+        radius: 3
+
+        GGText { colorKey: "ui.GrokTuiHole.2";
+            id: clipboardNoticeLabel
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.margins: 8
+            text: root.clipboardNoticeText
+            color: "#f0e5d7"
+            font.family: "monospace"
+            font.pixelSize: 12
+            wrapMode: Text.Wrap
+        }
+    }
+
+    Rectangle {
+        objectName: "startupChatOverlay"
+        anchors.fill: parent
+        z: 1300
+        visible: root.restoringChat
+        color: "#161616"
+
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.AllButtons
+            onWheel: function(wheel) { wheel.accepted = true }
+        }
+
+        Column {
+            anchors.centerIn: parent
+            width: Math.max(180, parent.width - 40)
+            spacing: 12
+
+            BufferMark {
+                anchors.horizontalCenter: parent.horizontalCenter
+                active: root.restoringChat
+                cell: 5
+            }
+            Text {
+                width: parent.width
+                text: "Restoring your latest chat"
+                color: BasePalette.color(26)
+                font.family: "monospace"
+                font.pixelSize: 13
+                horizontalAlignment: Text.AlignHCenter
+            }
+            Text {
+                width: parent.width
+                text: "Opening at the newest messages"
+                color: "#8a8a8a"
+                font.family: "monospace"
+                font.pixelSize: 11
+                horizontalAlignment: Text.AlignHCenter
+            }
+            GgButton {
+                objectName: "showStartupChatButton"
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "SHOW CHAT"
+                onClicked: root.surfaceHost.requestStartupChatReveal()
+            }
         }
     }
 
@@ -213,8 +310,8 @@ FocusScope {
             radius: 2
             visible: root.scrollMaximum > 0
             color: terminalScrollMouse.pressed
-                ? "#c8cdd4"
-                : (terminalScrollMouse.containsMouse ? "#a8b0b8" : "#707780")
+                ? RuntimeTheme.GGTheme.text
+                : (terminalScrollMouse.containsMouse ? RuntimeTheme.GGTheme.muted : "#707780")
             opacity: terminalScrollMouse.pressed || terminalScrollMouse.containsMouse
                 ? 1.0 : 0.82
         }

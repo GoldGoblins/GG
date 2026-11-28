@@ -41,7 +41,7 @@ def check():
     bound=assets.item_binding({'static_items':{'itemmesh.weapon_mace':base}},'itemmesh.weapon_mace',0,appearance_index=7)
     assert bound['articulation']==rig
     app=QCoreApplication.instance() or QCoreApplication([]);engine=QJSEngine()
-    result=engine.evaluate((ROOT/'qml/game/FlailPhysics.js').read_text().replace('.pragma library',''))
+    result=engine.evaluate((ROOT/'qml/components/engine/FlailPhysics.js').read_text().replace('.pragma library',''))
     assert not result.isError(),result.toString()
     def js(code):
         r=engine.evaluate(code);assert not r.isError(),r.toString()

@@ -95,19 +95,19 @@ def confirm_signature(rpc_call, sig: str, timeout_s: float = 8.0) -> bool:
 
 
 def _pad32(raw: bytes) -> bytes:
-    if len(raw) < 32:
-        return (b"\x00" * (32 - len(raw))) + raw
-    if len(raw) > 32:
-        return raw[-32:]
+    if len(raw) != 32:
+        raise ValueError('CRYPTO_KEYS')
     return raw
 
 
-def send_self_transfer(rpc_call, lamports: int) -> dict[str, Any]:
+def send_self_transfer(rpc_call, lamports: int, *, expected_pubkey: str | None = None) -> dict[str, Any]:
     if isinstance(lamports, bool) or not isinstance(lamports, int) or not 0 < lamports < 2**64:
         raise ValueError("CRYPTO_SIGNAL_SIZE")
     pubkey = load_test_pubkey()
     if not pubkey:
         raise RuntimeError("CRYPTO_NO_SIGNER")
+    if expected_pubkey is not None and str(expected_pubkey) != pubkey:
+        raise RuntimeError("CRYPTO_SIGNER_MISMATCH")
     from_pub = _pad32(b58decode(pubkey))
     last_fault = "CRYPTO_RPC"
     for attempt in range(6):
@@ -158,6 +158,8 @@ def send_self_transfer(rpc_call, lamports: int) -> dict[str, Any]:
         sig = str(sent.get("result") or "")
         if not sig:
             raise ConfirmationError(b58encode(tx[1:65]), "unconfirmed")
+        if sig != b58encode(tx[1:65]):
+            raise ConfirmationError(b58encode(tx[1:65]), 'signature_mismatch')
         if not confirm_signature(rpc_call, sig):
             checked = rpc_call("getSignatureStatuses", [[sig], {"searchTransactionHistory": True}])
             values = ((checked or {}).get("result") or {}).get("value") or []

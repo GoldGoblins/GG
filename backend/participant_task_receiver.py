@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+from backend.platform_files import (
+    NOFOLLOW,
+    secure_open,
+)
+
+
 from backend.application_paths import PROJECT_ROOT, resource_path
 
 import copy
@@ -927,12 +933,12 @@ def _write_new_json(
         + "\n"
     ).encode("utf-8")
 
-    fd = os.open(
+    fd = secure_open(
         path,
         os.O_WRONLY
         | os.O_CREAT
         | os.O_EXCL
-        | os.O_NOFOLLOW,
+        | NOFOLLOW,
         0o600,
     )
 

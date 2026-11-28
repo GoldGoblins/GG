@@ -1,5 +1,17 @@
 from __future__ import annotations
 
+from backend.platform_files import (
+    NOFOLLOW,
+    secure_open,
+)
+from backend.platform_support import (
+    executable_path,
+    host_environment,
+    private_runtime_root,
+    workspace_root,
+)
+
+
 from dataclasses import dataclass
 import json
 import os
@@ -82,8 +94,6 @@ class DeterministicFallbackDecision:
             self.outcome
             in MODEL_FALLBACK_ALLOWED_OUTCOMES
         )
-
-
 
 
 class PostDraftQmlExecutor:
@@ -288,9 +298,7 @@ class PostDraftQmlExecutor:
         prefix: str,
         request: dict[str, Any],
     ) -> tuple[Path, Path]:
-        runtime = Path(
-            f"/run/user/{os.getuid()}"
-        ).resolve(
+        runtime = private_runtime_root().resolve(
             strict=True
         )
 
@@ -323,10 +331,10 @@ class PostDraftQmlExecutor:
             os.O_WRONLY
             | os.O_CREAT
             | os.O_EXCL
-            | os.O_NOFOLLOW
+            | NOFOLLOW
         )
 
-        fd = os.open(
+        fd = secure_open(
             request_path,
             flags,
             0o600,
@@ -404,7 +412,7 @@ class PostDraftQmlExecutor:
             try:
                 completed = subprocess.run(
                     [
-                        "/usr/bin/python3",
+                        executable_path("python3"),
                         "-B",
                         str(
                             resolved_runner

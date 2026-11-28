@@ -188,7 +188,7 @@ def check_enchanted_fx():
     from PySide6.QtQml import QJSEngine
     app=QCoreApplication.instance() or QCoreApplication([])
     engine=QJSEngine()
-    source=(ROOT/'qml/game/WorldFx.js').read_text().replace('.pragma library','')
+    source=(ROOT/'qml/components/engine/WorldFx.js').read_text().replace('.pragma library','')
     value=engine.evaluate(source);assert not value.isError(),value.toString()
     for key,row in enchants.CATALOG.items():
         gun=dict(gear=dict(enchantments=[dict(id=key)]))

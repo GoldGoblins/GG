@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import closing
-import fcntl
+from backend.platform_support import file_locks as fcntl
 import gzip
 import json
 import os
@@ -79,6 +79,8 @@ def _identity(pid: int) -> str:
 
 def writers(path: Path) -> list[tuple[int, str, bool]]:
     """Identify every local writable FD on this inode, not merely its name."""
+    if os.name == "nt":
+        raise RuntimeError("Windows history maintenance cannot verify all active writers.")
     target = path.stat()
     found = {}
     for proc in Path("/proc").glob("[0-9]*"):
@@ -414,6 +416,14 @@ def prepare_resume(path: Path) -> dict:
     A shared daemon can retain a writer after its TUI closes. In that case only
     repair the transactional cache; never rewrite or interrupt the live log.
     """
+    if os.name == "nt":
+        _session_metadata(path)
+        if path.is_symlink() or path.with_name("." + path.name + ".image-commit").exists():
+            raise RuntimeError("Session requires Linux history recovery before resuming.")
+        from backend.codex_wallet import snapshot
+
+        snapshot(session=path, validate_contents=True)
+        return {"status": "unchanged", "history_maintenance": "UNAVAILABLE_WINDOWS"}
     root = _session_root(path)
     with (root / ".image-storage.lock").open("a+b") as lock:
         deadline = time.monotonic() + 2
@@ -436,6 +446,8 @@ def prepare_resume(path: Path) -> dict:
 
 def start_guard(root: Path, owner_pid: int):
     """A storage worker bound to this desktop process, not a free agent."""
+    if os.name == "nt":
+        raise RuntimeError("Windows history maintenance is not supported; history stays unchanged.")
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     # Repair a power-interrupted transaction before the TUI opens history.
     if any(root.rglob(".*.jsonl.image-commit")):

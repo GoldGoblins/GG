@@ -9,10 +9,14 @@ Capability existence is not execution authority.
 
 from __future__ import annotations
 
+from backend.application_paths import resource_path, WORKSPACE_ROOT
+from backend.platform_files import is_link
+
 import argparse
 import ast
 import hashlib
 import json
+import os
 import re
 import time
 from collections import defaultdict, deque
@@ -175,10 +179,16 @@ def _safe_repo_file(
             "source path invalid"
         )
 
-    candidate = (
-        repo_root
-        / relative
-    ).resolve(strict=True)
+    from pathlib import PureWindowsPath
+    relative_path = Path(relative)
+    if relative_path.is_absolute() or PureWindowsPath(relative).drive or ".." in relative_path.parts:
+        raise CapabilityRegistryError("source path invalid")
+    candidate = repo_root / relative
+    if not candidate.exists() and repo_root.resolve() == WORKSPACE_ROOT.resolve():
+        candidate = resource_path(relative, workspace=repo_root)
+    if is_link(candidate):
+        raise CapabilityRegistryError("source path is not a regular file")
+    candidate = candidate.resolve(strict=True)
 
     try:
         candidate.relative_to(repo_root)
@@ -256,7 +266,14 @@ def _verify_entrypoint(
     entrypoint: str,
 ) -> None:
     if entrypoint_kind == "executable":
-        if not path.stat().st_mode & 0o111:
+        # This is passive source indexing, not permission to launch a host
+        # process. Windows does not retain the source tree's POSIX +x bits.
+        if os.name == "nt":
+            with path.open("rb") as source:
+                prefix = source.read(2)
+            if prefix not in (b"#!", b"MZ") and path.suffix.lower() not in (".cmd", ".bat"):
+                raise CapabilityRegistryError("executable entrypoint format invalid")
+        elif not path.stat().st_mode & 0o111:
             raise CapabilityRegistryError(
                 "executable entrypoint lacks execute mode"
             )

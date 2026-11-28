@@ -8,6 +8,20 @@ self-authorization capability.
 
 from __future__ import annotations
 
+from backend.platform_files import (
+    NOFOLLOW,
+    is_link,
+    mode_matches,
+    owned_by_current_user,
+    secure_open,
+    set_private_mode,
+    sync_directory,
+)
+from backend.platform_support import (
+    desktop_relative_path,
+)
+
+
 import hashlib
 
 import json
@@ -20,7 +34,7 @@ from typing import Any
 
 CONTROL_AUTHORITY = "CONTROL_ONLY_NO_NEW_EXECUTION_AUTHORITY_V1"
 BOOTSTRAP_APPLY_AUTHORITY = "YELLOW_EXACT_VERIFIED_MAIN_PY_APPLY_V1"
-TARGET_RELATIVE_PATH = "projects/gg-ai-desktop/main.py"
+TARGET_RELATIVE_PATH = desktop_relative_path("main.py")
 
 LEGACY_TASK_RECORD_SCHEMA = "gg.workbench.control-task.v1"
 TASK_RECORD_SCHEMA = "gg.workbench.control-task.v2"
@@ -812,7 +826,7 @@ class TaskLedger:
             info = path.lstat()
 
             if (
-                stat.S_ISLNK(info.st_mode)
+                is_link(path)
                 or not stat.S_ISDIR(
                     info.st_mode
                 )
@@ -821,15 +835,15 @@ class TaskLedger:
                     "Ledger directory is invalid."
                 )
 
-            if info.st_uid != os.getuid():
+            if not owned_by_current_user(path):
                 raise ControlContractError(
                     "Ledger directory owner mismatch."
                 )
 
-            path.chmod(0o700)
+            set_private_mode(path, 0o700)
         else:
             path.mkdir(mode=0o700)
-            path.chmod(0o700)
+            set_private_mode(path, 0o700)
 
     def _prepare_root(self) -> None:
         parent = self.root.parent.resolve(
@@ -843,7 +857,7 @@ class TaskLedger:
 
         parent_info = parent.stat()
 
-        if parent_info.st_uid != os.getuid():
+        if not owned_by_current_user(parent):
             raise ControlContractError(
                 "Ledger parent owner mismatch."
             )
@@ -930,7 +944,7 @@ class TaskLedger:
 
             info = target.stat()
 
-            if info.st_uid != os.getuid():
+            if not owned_by_current_user(target):
                 raise ControlContractError(
                     "Object owner mismatch."
                 )
@@ -941,8 +955,7 @@ class TaskLedger:
                 )
 
             if (
-                stat.S_IMODE(info.st_mode)
-                != 0o600
+                not mode_matches(target, 0o600)
             ):
                 raise ControlContractError(
                     "Object mode mismatch."
@@ -964,9 +977,9 @@ class TaskLedger:
         )
 
         if hasattr(os, "O_NOFOLLOW"):
-            flags |= os.O_NOFOLLOW
+            flags |= NOFOLLOW
 
-        fd = os.open(
+        fd = secure_open(
             temporary,
             flags,
             0o600,
@@ -983,10 +996,7 @@ class TaskLedger:
                     handle.fileno()
                 )
 
-            os.chmod(
-                temporary,
-                0o600,
-            )
+            set_private_mode(temporary, 0o600)
 
             try:
                 os.link(
@@ -1005,15 +1015,7 @@ class TaskLedger:
                         "Object race mismatch."
                     )
 
-            directory_fd = os.open(
-                self.objects_root,
-                os.O_RDONLY,
-            )
-
-            try:
-                os.fsync(directory_fd)
-            finally:
-                os.close(directory_fd)
+            sync_directory(self.objects_root)
 
         finally:
             try:
@@ -1030,7 +1032,7 @@ class TaskLedger:
                 "Object persistence mismatch."
             )
 
-        target.chmod(0o600)
+        set_private_mode(target, 0o600)
 
         return digest
 
@@ -1053,9 +1055,8 @@ class TaskLedger:
         info = path.stat()
 
         if (
-            info.st_uid != os.getuid()
-            or stat.S_IMODE(info.st_mode)
-            != 0o600
+            not owned_by_current_user(path)
+            or not mode_matches(path, 0o600)
         ):
             raise ControlContractError(
                 "Object metadata mismatch."
@@ -1286,7 +1287,7 @@ class TaskLedger:
                 "Legacy ledger root invalid."
             )
 
-        if root.stat().st_uid != os.getuid():
+        if not owned_by_current_user(root):
             raise ControlContractError(
                 "Legacy ledger owner mismatch."
             )
@@ -1390,9 +1391,9 @@ class TaskLedger:
         )
 
         if hasattr(os, "O_NOFOLLOW"):
-            flags |= os.O_NOFOLLOW
+            flags |= NOFOLLOW
 
-        fd = os.open(
+        fd = secure_open(
             temporary,
             flags,
             0o600,
@@ -1409,30 +1410,15 @@ class TaskLedger:
                     handle.fileno()
                 )
 
-            os.chmod(
-                temporary,
-                0o600,
-            )
+            set_private_mode(temporary, 0o600)
 
             os.replace(
                 temporary,
                 path,
             )
 
-            os.chmod(
-                path,
-                0o600,
-            )
-
-            directory_fd = os.open(
-                self.root,
-                os.O_RDONLY,
-            )
-
-            try:
-                os.fsync(directory_fd)
-            finally:
-                os.close(directory_fd)
+            set_private_mode(path, 0o600)
+            sync_directory(self.root)
 
         finally:
             try:

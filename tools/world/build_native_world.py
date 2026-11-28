@@ -9,6 +9,9 @@ import platform
 import shutil
 import subprocess
 import tempfile
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from backend.platform_support import native_directory
 
 PROJECT = Path(__file__).resolve().parents[2]
 SOURCE = PROJECT / 'native/world'
@@ -22,6 +25,9 @@ def source_digest():
     return digest.hexdigest()
 
 def build(output: Path):
+    if os.name == 'nt':
+        from build_windows_native import build_cpp
+        return build_cpp('world', output, source_digest)
     if platform.system()!='Linux' or platform.machine()!='x86_64':
         raise RuntimeError('this local build targets Linux x86_64')
     compiler=shutil.which('g++')
@@ -53,5 +59,5 @@ def build(output: Path):
     return {'status':'PASS','library':str(output/'libgg_world.so'),'binary_bytes':manifest['binary_bytes'],'probe':manifest['probe']}
 
 if __name__=='__main__':
-    parser=argparse.ArgumentParser();parser.add_argument('--output',type=Path,default=PROJECT/'backend/native/linux-x86_64')
+    parser=argparse.ArgumentParser();parser.add_argument('--output',type=Path,default=native_directory(PROJECT))
     print(json.dumps(build(parser.parse_args().output)))

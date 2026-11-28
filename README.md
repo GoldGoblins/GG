@@ -23,6 +23,29 @@ Install and sign in to Codex for GPT TUI or Grok Build for GROK TUI. External
 provider plugins are cataloged in `config/dependencies.json` and installed
 through their respective provider clients.
 
+## Patch notes ? 2026-11-28 ? Datavalv, wallet and DAGoblin TESTNET
+
+**Desktop and Datavalv.** The workspace adds a file tree over the existing
+application, skills, agent profiles and linked folders. Text files open in
+CODE. Startup shows the work in progress, and chat restoration and CRYPTO
+loading use the existing Desktop views.
+
+**Wallet and GGScan.** Desktop and GG-CLI share the DAGoblin payment engine.
+The wallet shows balances and transaction history for the selected account
+and asset. GGScan looks up payment hashes, block references and addresses
+using certified history. The network panel shows certified payment volume.
+
+**DAGoblin TESTNET.** This update includes the signed-payment queue, protected
+work renewal, validator recovery and LIGHT wallet support. The retained
+120-second local recorded run verified 52,467 applied payments in 14 seconds
+with payments and 16 of 20 directed wallet routes. That result does not
+establish continuous throughput, a measured 20% CPU/GPU cohort, or mainnet
+readiness.
+
+Update the Linux checkout with `git pull`. Refresh its Python dependencies
+with `.venv/bin/python -m pip install -r requirements.txt`, then restart
+GG AI Desktop to load the new sources.
+
 ## Patch notes · 2026-10-12 · GG AI Desktop updates since 2026-09-24
 
 **Chat and desktop.** Shared GROK TUI, GPTUI and FLOW TUI sessions now have

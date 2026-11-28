@@ -20,9 +20,10 @@ spec.loader.exec_module(catalog)
 
 class BundleTests(unittest.TestCase):
     def test_private_data_and_game_content_are_outside_source(self):
-        for name in (".env", "config/auth.json", "sessions/history.jsonl", "native/engine/target/release/data.json", "qml/assets/authored/hero.glb", "qml/game/Main.qml", "private.key", "weights.gguf", "state.sqlite"):
+        for name in (".env", "config/auth.json", "sessions/history.jsonl", "native/engine/target/release/data.json", "qml/assets/authored/hero.glb", "qml/game/Main.qml", "private.key", "weights.gguf", "state.sqlite", ".runtime/test-state/example.json", ".venv/Lib/settings.json"):
             self.assertFalse(catalog.permitted(name), name)
         self.assertTrue(catalog.permitted("backend/chat_sessions.py"))
+        self.assertFalse(catalog.permitted(".venv-windows/Lib/site-packages/installed.py"))
         self.assertTrue(catalog.permitted("knowledge/web-gpts/GG-idekompassen/README.md"))
         self.assertTrue(catalog.permitted("native/engine/.cargo/config.toml"))
 
@@ -49,9 +50,19 @@ class BundleTests(unittest.TestCase):
             root.mkdir()
             outside = Path(tmp) / "outside.py"
             outside.write_text("value = 1\n")
-            (root / "module.py").symlink_to(outside)
-            with patch.object(catalog, "selected_paths", return_value=["module.py"]):
-                with self.assertRaisesRegex(ValueError, "EXTERNAL"):
+            if os.name == 'nt':
+                from backend.application_paths import expose_directory
+                outside_directory = Path(tmp) / 'external-skills'
+                outside_directory.mkdir()
+                expose_directory(root / '.agents/skills', outside_directory)
+                selected = ['.agents/skills']
+                expected = 'INVALID_APPLICATION_LINK'
+            else:
+                (root / "module.py").symlink_to(outside)
+                selected = ['module.py']
+                expected = 'EXTERNAL'
+            with patch.object(catalog, "selected_paths", return_value=selected):
+                with self.assertRaisesRegex(ValueError, expected):
                     catalog.make_catalog(root)
 
     def test_tampered_catalog_is_rejected(self):
@@ -92,6 +103,8 @@ class BundleTests(unittest.TestCase):
                 self.assertEqual(result["routines"], [])
                 self.assertEqual(result["roads"], [])
                 self.assertEqual(result["fences"], [])
+                self.assertIsNone(settlement.build_geometry('SETTLEMENT_ROADS'))
+                self.assertIsNone(settlement.build_geometry('SETTLEMENT_FENCES'))
                 settlement.SOURCE.write_text('{"schema":"invalid"}')
                 settlement.catalog.cache_clear()
                 with self.assertRaisesRegex(ValueError, "invalid settlement"):
@@ -107,7 +120,11 @@ class BundleTests(unittest.TestCase):
             env = os.environ.copy()
             for key in ("GG_WORKSPACE", "GG_GPT_KNOWLEDGE_ROOT", "GG_DESKTOP_STATE_ROOT", "GG_DESKTOP_DATA_ROOT", "GG_USER_CODEX_HOME", "PYTHONPATH"):
                 env.pop(key, None)
-            env.update(HOME=str(root / "new-user"), XDG_STATE_HOME=str(root / "state"), XDG_DATA_HOME=str(root / "data"), XDG_CACHE_HOME=str(root / "cache"), QT_QPA_PLATFORM="offscreen", PYTHONDONTWRITEBYTECODE="1")
+            env.update(HOME=str(root / "new-user"), XDG_STATE_HOME=str(root / "state"), XDG_DATA_HOME=str(root / "data"), XDG_CACHE_HOME=str(root / "cache"), QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software", PYTHONDONTWRITEBYTECODE="1")
+            if os.name == 'nt':
+                env['USERPROFILE'] = str(root / 'new-user')
+                env['GG_USER_HOME'] = str(root / 'new-user')
+                env['CODEX_HOME'] = str(root / 'new-user/.codex')
             code = '''from pathlib import Path
 from backend.application_paths import PROJECT_ROOT, WORKSPACE_ROOT, STATE_ROOT, SUPPORT_ROOT
 from backend.omni_gpt_profiles import discover_profiles, build_context
@@ -128,15 +145,43 @@ from backend.game_engine_host import _RUNTIME
 _RUNTIME._world_population.tick(0)
 _RUNTIME.snapshot()
 print("RELOCATED_APP_IMPORT=PASS")
+from PySide6.QtCore import QTimer, QUrl
+from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtWidgets import QApplication
+from startup import FirstFrameBootstrap, run_event_loop
+app = QApplication(['GG exported application test'])
+engine = QQmlApplicationEngine()
+engine.load(QUrl.fromLocalFile(str(PROJECT_ROOT / 'qml/Main.qml')))
+assert engine.rootObjects(), 'RELOCATED_QML_ROOT_MISSING'
+window = engine.rootObjects()[0]
+bootstrap = FirstFrameBootstrap(window, app, engine)
+def check_startup():
+    if window.property('startupFailed'):
+        print(window.property('shellLoadLog'))
+        app.exit(2)
+    elif window.property('startupReady') and not window.property('shellLoading'):
+        print('RELOCATED_QML_STARTUP=PASS')
+        app.exit(0)
+timer = QTimer()
+timer.setInterval(250)
+timer.timeout.connect(check_startup)
+timer.start()
+QTimer.singleShot(30000, lambda: app.exit(3))
+bootstrap.start()
+assert run_event_loop(app, engine) == 0, 'RELOCATED_QML_STARTUP_FAILED'
 '''
             result = subprocess.run([sys.executable, "-B", "-c", code], cwd=exported, env=env, text=True, capture_output=True, timeout=45)
             self.assertEqual(result.returncode, 0, result.stderr[-1800:])
             self.assertIn("RELOCATED_APP_IMPORT=PASS", result.stdout)
-            result = subprocess.run([sys.executable, "-B", "gg-setup", "--prepare"], cwd=exported, env=env, text=True, capture_output=True, timeout=30)
+            self.assertIn('RELOCATED_QML_STARTUP=PASS', result.stdout)
+            result = subprocess.run([sys.executable, "-B", "gg-setup", "--prepare"], cwd=exported, env=env, text=True, capture_output=True, timeout=45)
             self.assertEqual(result.returncode, 0, result.stderr[-1000:])
             report = json.loads(result.stdout)
             self.assertEqual(report["gpt_packages"], 7)
-            self.assertEqual(len(report["gg_skills"]), 4)
+            self.assertEqual(set(report["gg_skills"]), {
+                "gg-blender-reference-workflow", "gg-knowledge-atlas",
+                "gg-live-eyes", "selfdev-t", "visible-web",
+            })
             self.assertTrue((root / "state/goldgoblins/gg-ai-desktop/codex-gpt-tui/skills/gg-live-eyes/SKILL.md").is_file())
             self.assertFalse((root / "new-user/.codex/auth.json").exists())
 

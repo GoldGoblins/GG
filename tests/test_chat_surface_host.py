@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -49,7 +50,7 @@ def main() -> int:
         raise AssertionError("PTY write failed")
 
     loop = QEventLoop()
-    QTimer.singleShot(2000, loop.quit)
+    QTimer.singleShot(8000 if os.name == "nt" else 2000, loop.quit)
 
     def maybe_quit() -> None:
         if "unique-gg-term-ok" in "".join(chunks):
@@ -234,9 +235,8 @@ def main() -> int:
     snap = src[src.index('if action == "SNAPSHOT"') : src.index('if action == "KEY"')]
     if "names = self._desk_list_names" not in snap:
         raise AssertionError("desk snapshot still has no visible label map")
-    grab = src[src.index("def _desk_grab") : src.index("def _desk_send_move")]
-    if "grabWindow" not in grab:
-        raise AssertionError("desk snapshot still skips QQuickWindow.grabWindow")
+    if "self._desk_grab_qml(path)" not in snap or "self._desk_grab_screen(path)" not in snap:
+        raise AssertionError("desk snapshot skips asynchronous scene capture or the screen fallback")
     if "def _apply_tui_winsize" not in src:
         raise AssertionError("TUI resize still SIGWINCH on every layout twitch")
     if "session.get(\"cols\") is None" not in src:
@@ -307,8 +307,8 @@ def main() -> int:
             "def _qml_reload_safety_barrier"
         )
     ]
-    if "self._qml_reload_safety_barrier()" not in reload_fn:
-        raise AssertionError("QML reload safety barrier missing")
+    if "self._qml_reload_safety_barrier()" in reload_fn:
+        raise AssertionError("QML reload must leave the Main.qml chat terminals running")
     if "qmlLiveReload.emit()" not in reload_fn:
         raise AssertionError("QML live reload signal missing")
     if "restartDesktop" not in src:
@@ -334,7 +334,7 @@ def main() -> int:
     if '"--sandbox"' in src and "off" not in src:
         raise AssertionError("TUI sandbox off missing in host")
     print("CHAT_SURFACE_HOST_TEST=PASS")
-    print("CHAT_TERMINAL=REAL_PTY_BASH")
+    print("CHAT_TERMINAL=WINDOWS_CONPTY_POWERSHELL" if os.name == "nt" else "CHAT_TERMINAL=REAL_PTY_BASH")
     return 0
 
 

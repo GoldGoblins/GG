@@ -9,10 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-try:
-    import fcntl
-except ImportError:  # pragma: no cover - the desktop target is POSIX
-    fcntl = None
+from backend.platform_support import file_locks as fcntl
 
 from backend.grok_worker_contract import ENGINE_GROK_TUI, GROK_CWD
 
@@ -78,12 +75,12 @@ def _catalog_lock(target: Path):
         return
     try:
         if fcntl is not None:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            fcntl.flock(handle, fcntl.LOCK_EX)
         yield
     finally:
         try:
             if fcntl is not None:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                fcntl.flock(handle, fcntl.LOCK_UN)
         except OSError:
             pass
         try:

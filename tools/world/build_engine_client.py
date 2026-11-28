@@ -1,11 +1,12 @@
 """Build the original protocol/SRP client beside the existing asset bridge."""
 import hashlib,json,os,shutil,tempfile
 from pathlib import Path
-from build_engine_formats import run,source_digest,TARGET,PROJECT
+from build_engine_formats import run,source_digest,TARGET,PROJECT,native_directory,native_library_name
 
 def build():
     run(['build','--release','--locked','-p','gg-engine-client'])
-    source=TARGET/'release/libgg_engine_client.so';output=PROJECT/'backend/native/linux-x86_64'
+    source=TARGET/'release'/native_library_name('gg_engine_client');output=native_directory(PROJECT)
+    output.mkdir(parents=True,exist_ok=True)
     receipt={'schema':'gg.engine-client-build.v1','abi':1,'source_sha256':source_digest(),
              'binary_sha256':hashlib.sha256(source.read_bytes()).hexdigest(),'binary_bytes':source.stat().st_size}
     with tempfile.TemporaryDirectory(prefix='.gg-engine-client-',dir=output) as directory:

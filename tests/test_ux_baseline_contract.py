@@ -258,18 +258,16 @@ def main() -> int:
         'Window.FullScreen',
         'objectName: "shellLoadOverlay"',
         'objectName: "shellLoadFileLog"',
-        'shellLoadLabel: "LOADING..."',
+        'shellLoadLabel: "STARTING DESKTOP..."',
         "function beginShellLoad(",
         "function unloadDesktopShell(",
         "function loadDesktopShell(",
         "function finishShellLoad(",
         "function hydrateDesktopShell(",
         "function applyCryptoWalletLabel(",
-        "function loadNextShellFile(",
-        "Qt.createComponent(",
+        "function requestShellReload(",
         'objectName: "workspaceLoader"',
         "asynchronous: true",
-        "shellLoadQueueJson",
         'text: "LOCAL · ALPHA"',
         'objectName: "topBarWalletChip"',
         "body.width * root.alphaChatWidthRatio",
@@ -328,13 +326,13 @@ def main() -> int:
     )
 
     for marker in (
-        'objectName: "telemetrySnippetList"',
-        "signal snippetChosen(string path)",
-        'leftLegend: "SNIPPETS"',
+        'objectName: "telemetryDataVault"',
+        "readonly property Item vaultContainer: vaultFrame.contentItem",
+        'leftLegend: "DATAVALV"',
         "* 2 / 5",
         'objectName: "grokWallet"',
         'objectName: "telemetryChatList"',
-        "snippetFrame.height - 10) / 2",
+        "vaultFrame.height - 10) / 2",
         'leftLegend: "CHATS"',
         'rightLegend: "MEMORY"',
         'objectName: "telemetryCryptoWallet"',
@@ -350,7 +348,7 @@ def main() -> int:
     ):
         require(
             marker in telemetry,
-            "Telemetry snippet rail marker missing: " + marker,
+            "Telemetry rail marker missing: " + marker,
         )
 
     for marker in (
@@ -370,9 +368,9 @@ def main() -> int:
         "id: peopleRow",
         "id: sendRow",
         'anchors.right: inputFrame.right',
-        'text: "QWEN"',
-        'text: "GROK"',
         'text: "GROK TUI"',
+        'text: "GPTUI"',
+        'text: "FLOW TUI"',
         'objectName: "chatDiskLamp"',
         'objectName: "chatLampRail"',
         'anchors.verticalCenter: chatLampRail.verticalCenter',
@@ -406,7 +404,9 @@ def main() -> int:
     for marker in (
         "function openSettings()",
         "function closeSettings()",
-        "SettingsSurface {",
+        'objectName: "workspaceSettingsLoader"',
+        'surfaceUrl: Qt.resolvedUrl("SettingsSurface.qml")',
+        "active: root.keepSettings || root.settingsOpen",
         "root.showDemoFixtures",
         "root.settingsOpen",
         'objectName: "workspaceObjectNodeRail"',
@@ -474,7 +474,6 @@ def main() -> int:
         'text: "EXT"',
         'text: "SITE"',
         'text: "CRYPTO"',
-        'text: "MP"',
         'text: "TMOG"',
         'text: "OSINT"',
         'text: "RESEARCH"',
@@ -501,11 +500,11 @@ def main() -> int:
         'objectName: "workspaceGameEnginePane"',
         'objectName: "workspaceNodePane"',
         'objectName: "workspaceAgentFlowPane"',
-        "MarketplaceSurface {",
-        "MediaSurface {",
-        "DrawSurface {",
-        "GameEngineSurface {",
-        "NodeSurface {",
+        'surfaceUrl: Qt.resolvedUrl("MarketplaceSurface.qml")',
+        'surfaceUrl: Qt.resolvedUrl("MediaSurface.qml")',
+        'surfaceUrl: Qt.resolvedUrl("DrawSurface.qml")',
+        'surfaceUrl: Qt.resolvedUrl("GameEngineSurface.qml")',
+        'surfaceUrl: Qt.resolvedUrl("NodeSurface.qml")',
         "function applyLiveReload()",
         "liveEpoch",
         'objectName: "workspaceWebHost"',
@@ -538,8 +537,8 @@ def main() -> int:
         'objectName: "workspaceSiteImportStatus"',
         "onSiteImportProgress(",
         'objectType: "SITE_PROJECT"',
-        "anchors.bottom: workspaceFrame.bottom",
-        "anchors.bottomMargin: -7",
+        "parent: workspaceFrame.contentItem",
+        'objectName: "workspaceTabContent"',
         'objectName: "workspaceCodeScroll"',
     ):
         require(
@@ -661,9 +660,10 @@ def main() -> int:
         and "names = self._desk_list_names" in host_py[host_py.index('if action == "SNAPSHOT"') : host_py.index('if action == "KEY"')],
         "Desk FIND still walks Chromium internals.",
     )
+    snapshot = host_py[host_py.index('if action == "SNAPSHOT"') : host_py.index('if action == "KEY"')]
     require(
-        "grabWindow" in host_py[host_py.index("def _desk_grab") : host_py.index("def _desk_send_move")],
-        "Desk snapshot still skips QQuickWindow.grabWindow.",
+        "self._desk_grab_qml(path)" in snapshot and "self._desk_grab_screen(path)" in snapshot,
+        "Desk snapshot must queue scene capture and retain the screen fallback.",
     )
     require(
         "WebPane {" not in workspace_surface,
@@ -768,7 +768,7 @@ def main() -> int:
         'leftLegend: "WORKSPACE"',
         "signal hostKindChangedByUser(string value)",
         'text: "New tab +"',
-        'model: ["CODE", "TERMINAL", "WEB", "EXTERNAL", "SITE", "CRYPTO", "MARKETPLACE", "TMOG", "OSINT", "RESEARCH", "MEDIA", "DRAW", "GAME_ENGINE", "NODES", "FLOW"]',
+        'model: ["CODE", "TERMINAL", "WEB", "EXTERNAL", "SITE", "CRYPTO", "TMOG", "OSINT", "KNOWLEDGE", "RESEARCH", "MEDIA", "DRAW", "GAME_ENGINE", "NODES", "FLOW"]',
     ):
         require(
             marker in settings_workspace,
@@ -778,8 +778,9 @@ def main() -> int:
     for marker in (
         'leftLegend: "CHAT"',
         "signal engineTargetChangedByUser(string value)",
-        'text: "QWEN"',
-        'text: "GROK"',
+        'text: "GROK TUI"',
+        'text: "GPTUI"',
+        'text: "FLOW TUI"',
     ):
         require(
             marker in settings_chat,
@@ -1084,7 +1085,7 @@ def main() -> int:
         'sourcePath: "qml/components/ContextComposer.qml"',
         'objectName: "workspaceSurface"',
         'objectName: "workspaceCodeEditor"',
-        '"BUFFER · DISK BASE"',
+        'bottomRightLegend: root.editorDirty',
         '"BUFFER · UNSAVED · DISK UNCHANGED"',
         "function loadCurrentAuthoringBuffer()",
         "function requestLiveAidAnalysis()",
@@ -1499,7 +1500,12 @@ def main() -> int:
     )
     ws_qml = text("qml/components/WorkspaceSurface.qml")
     require(
-        "Loader {" in ws_qml
+        'text: "MP"' not in ws_qml
+        and 'root.pendingCryptoSection = "MARKETPLACE"' in ws_qml,
+        "Marketplace must remain in CRYPTO, with legacy navigation redirected and no duplicate MP bottom tab.",
+    )
+    require(
+        "DeferredSurface {" in ws_qml
         and "active: !root.settingsOpen && root.hostKind === \"CRYPTO\"" in ws_qml
         and "active: !root.settingsOpen && root.hostKind === \"MARKETPLACE\"" in ws_qml
         and "active: !root.settingsOpen && root.hostKind === \"TMOG\"" in ws_qml
@@ -1510,7 +1516,7 @@ def main() -> int:
         and "active: !root.settingsOpen && root.hostKind === \"NODES\"" in ws_qml
         and "id: gameEnginePane" in ws_qml
         and "keepGameEngine" in ws_qml
-        and "paneLive: gameEnginePane.visible" in ws_qml
+        and "paneLive: Qt.binding(function() { return gameEnginePane.visible })" in ws_qml
         and "active: !root.settingsOpen && root.hostKind === \"GAME_ENGINE\"" not in ws_qml,
         "Unused workspace function panes are still kept alive.",
     )

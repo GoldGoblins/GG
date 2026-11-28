@@ -8,9 +8,10 @@ affected canonical assets after success or RecoveryRequired.  This is not a netw
 realm and does not include the independently stored live account stash.
 """
 from __future__ import annotations
+from backend.platform_files import secure_open, NOFOLLOW, CLOEXEC, NONBLOCK, sync_directory
 
 import copy
-import fcntl
+from backend.platform_support import file_locks as fcntl
 import hashlib
 import json
 import os
@@ -173,7 +174,7 @@ class LocalCustodyStore(shared_channels.ChannelStoreMixin, petitions.PetitionSto
                 if not stat.S_ISREG(actual.st_mode) or (actual.st_dev, actual.st_ino) != (expected.st_dev, expected.st_ino):
                     raise ValueError('LOCAL_CUSTODY_LOCK_INVALID')
             else:
-                fd = os.open(self._path('.session.lock'), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+                fd = secure_open(self._path('.session.lock'), os.O_RDWR | os.O_CREAT | NOFOLLOW | CLOEXEC, 0o600)
             try:
                 if not stat.S_ISREG(os.fstat(fd).st_mode):
                     raise ValueError('LOCAL_CUSTODY_LOCK_INVALID')
@@ -189,7 +190,7 @@ class LocalCustodyStore(shared_channels.ChannelStoreMixin, petitions.PetitionSto
     def _read(self, name, limit):
         path = self._path(name)
         try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            fd = secure_open(path, os.O_RDONLY | NOFOLLOW | CLOEXEC)
         except FileNotFoundError:
             return None
         with os.fdopen(fd, 'rb') as file:
@@ -203,11 +204,7 @@ class LocalCustodyStore(shared_channels.ChannelStoreMixin, petitions.PetitionSto
         return value
 
     def _sync_directory(self):
-        fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        sync_directory(self.root)
 
     def _write(self, name, value, limit):
         data = encoded(value, limit)
@@ -605,7 +602,7 @@ class LocalCustodyStore(shared_channels.ChannelStoreMixin, petitions.PetitionSto
                     raise ValueError('LOCAL_CUSTODY_RECOVERY_CONFLICT')
             # An fsync failure after intent replacement is uncertain until
             # this mandatory recovery makes the actual intent durable again.
-            fd = os.open(self._path('shared-custody.pending.json'), os.O_RDONLY | os.O_NOFOLLOW)
+            fd = secure_open(self._path('shared-custody.pending.json'), os.O_RDONLY | NOFOLLOW)
             try:os.fsync(fd)
             finally:os.close(fd)
             self._sync_directory()
@@ -757,7 +754,7 @@ class LocalCustodyStore(shared_channels.ChannelStoreMixin, petitions.PetitionSto
             limit=MAX_SHARED_BYTES if target['name']=='shared-custody.json' else MAX_BYTES
             if digest(self._read(target['name'],limit)) not in (target['before'],target['after']):
                 raise ValueError('LOCAL_CUSTODY_RECOVERY_CONFLICT')
-        fd=os.open(self._path('shared-custody.pending.json'),os.O_RDONLY|os.O_NOFOLLOW)
+        fd=secure_open(self._path('shared-custody.pending.json'),os.O_RDONLY|NOFOLLOW)
         try:os.fsync(fd)
         finally:os.close(fd)
         self._sync_directory()

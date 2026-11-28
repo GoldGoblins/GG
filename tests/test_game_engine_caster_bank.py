@@ -134,7 +134,7 @@ def check_fx():
     from PySide6.QtCore import QCoreApplication
     from PySide6.QtQml import QJSEngine
     app=QCoreApplication.instance() or QCoreApplication([]);engine=QJSEngine()
-    assert not engine.evaluate((ROOT/'qml/game/WorldFx.js').read_text().replace('.pragma library','')).isError()
+    assert not engine.evaluate((ROOT/'qml/components/engine/WorldFx.js').read_text().replace('.pragma library','')).isError()
     for family,designs in BANKS.items():
         for v,row in enumerate(designs):
             magic=equipment_visual(family,v)['weapon_fx']['authored']['magic']

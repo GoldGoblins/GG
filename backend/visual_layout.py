@@ -13,6 +13,7 @@ write authority or bypassing the current source-write contracts.
 """
 
 from __future__ import annotations
+from backend.platform_files import secure_open, NOFOLLOW, CLOEXEC, NONBLOCK, sync_directory
 
 from backend.application_paths import STATE_ROOT
 
@@ -317,8 +318,8 @@ def save_state(payload: object, path: Path | None = None) -> str:
     data = normalize_state(payload)
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     blob = json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
-    fd = os.open(target, flags, 0o600)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | NOFOLLOW
+    fd = secure_open(target, flags, 0o600)
     try:
         os.write(fd, blob.encode("utf-8"))
     finally:

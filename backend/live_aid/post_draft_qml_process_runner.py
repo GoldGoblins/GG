@@ -1,5 +1,15 @@
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from backend.platform_support import (
+    private_runtime_root,
+)
+
+
 import hashlib
 import importlib
 import json
@@ -713,9 +723,7 @@ def run_request(
 def _read_request(
     path: Path,
 ) -> dict[str, Any]:
-    runtime = Path(
-        f"/run/user/{os.getuid()}"
-    ).resolve(
+    runtime = private_runtime_root().resolve(
         strict=True
     )
 

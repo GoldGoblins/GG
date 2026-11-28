@@ -4,6 +4,7 @@ No downloads/builds occur at runtime. Missing or stale builds select the Python
 reference path; GG_GAME_WORLD_NATIVE=required makes that an explicit error.
 """
 from __future__ import annotations
+from backend.platform_support import native_directory, native_library_name
 import ctypes as C
 import hashlib
 import json
@@ -45,8 +46,8 @@ def _load_unlocked():
     if not _attempted:
         _attempted=True
         try:
-            if platform.system()!='Linux' or platform.machine()!='x86_64':raise ValueError('unsupported native platform')
-            root=PROJECT/'backend/native/linux-x86_64';path=root/'libgg_world.so'
+            if os.name!='nt' and (platform.system()!='Linux' or platform.machine()!='x86_64'):raise ValueError('unsupported native platform')
+            root=native_directory(PROJECT);path=root/native_library_name('gg_world')
             manifest=json.loads((root/'build.json').read_text())
             if manifest.get('abi')!=1 or manifest.get('source_sha256')!=_digest():raise ValueError('native source/build mismatch')
             if manifest.get('binary_sha256')!=hashlib.sha256(path.read_bytes()).hexdigest():raise ValueError('native binary/build mismatch')

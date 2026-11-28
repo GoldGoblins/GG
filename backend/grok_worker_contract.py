@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from backend.application_paths import DATA_HOME, STATE_HOME, STATE_ROOT, WORKSPACE_ROOT
+from backend.platform_files import secure_open, NOFOLLOW, CLOEXEC, NONBLOCK, sync_directory
 
 import hashlib
 import json
@@ -36,6 +37,9 @@ def _desktop_grok_bin() -> Path:
     override = os.environ.get("GG_GROK_BIN", "").strip()
     if override:
         return Path(override)
+    if os.name == "nt":
+        from backend.platform_support import find_executable
+        return Path(find_executable("grok") or (Path.home() / ".grok/bin/grok.exe"))
     candidates = (
         Path.home() / ".grok" / "bin" / "grok",
         Path(str(DATA_HOME / 'goldgoblins/tools/grok-build/1.0.5/grok')),
@@ -309,9 +313,9 @@ def hash_workspace_identity(
         raise GrokWorkerContractError("GROK_WORKSPACE_PATH_ESCAPE")
 
     source_path = REPO_SOURCE_PREFIX + relative.as_posix()
-    flags = os.O_RDONLY | os.O_NOFOLLOW
+    flags = os.O_RDONLY | NOFOLLOW
     try:
-        fd = os.open(candidate, flags)
+        fd = secure_open(candidate, flags)
     except OSError:
         return _unbound_identity(object_id)
 
@@ -417,9 +421,9 @@ def resolve_workspace_surface(workspace_object_id: str) -> dict[str, object]:
     parent = candidate.parent.resolve(strict=True)
     if not parent.is_relative_to(root):
         raise GrokWorkerContractError("Workspace context escaped project root.")
-    flags = os.O_RDONLY | os.O_NOFOLLOW
+    flags = os.O_RDONLY | NOFOLLOW
     try:
-        fd = os.open(candidate, flags)
+        fd = secure_open(candidate, flags)
     except OSError as exc:
         raise GrokWorkerContractError(
             "Workspace context source could not be opened safely: " + str(exc)

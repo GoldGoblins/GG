@@ -1,11 +1,15 @@
 """Map legacy addon asset names into the packaged, local GG asset tree."""
 from pathlib import Path
 from urllib.parse import unquote,urlparse
+from backend.platform_support import local_file_path
 from backend.game_engine_legacy import manifest_path
 PROJECT=Path(__file__).resolve().parents[1]
 def asset_path(value):
     key=str(value or '').replace('\\','/')
-    if key.startswith('file:'):path=Path(unquote(urlparse(key).path)).resolve()
+    if key.startswith('file:'):
+        url=urlparse(key)
+        if url.netloc not in ('','localhost'):raise ValueError('Escaping game asset')
+        path=local_file_path(key).resolve()
     elif key.casefold().startswith('interface/addons/'):path=(PROJECT/'qml/game/framexml'/key[len('Interface/AddOns/'):]).resolve()
     else:path=(PROJECT/'qml'/key.removeprefix('qml/')).resolve()
     root=(PROJECT/'qml').resolve()
@@ -32,6 +36,8 @@ def asset_path(value):
 
 def texture_path(value):
     path=asset_path(value)
+    if path==PROJECT/'qml/game/framexml/white.png' and not path.is_file():
+        return PROJECT/'qml/components/engine/white.png'
     if not path.suffix and not path.is_file():
         for suffix in ('.blp','.tga','.png','.svg'):
             candidate=asset_path(str(path)+suffix)

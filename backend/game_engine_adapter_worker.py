@@ -3,12 +3,13 @@
 No user credentials or site access. The parent supplies addon source and saves.
 """
 from __future__ import annotations
-import ctypes,json,os,resource,sys,re
+import ctypes,json,os,sys,re
 from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from backend.native_worker_limits import apply as apply_worker_limits
 MAX_MESSAGE=16*1024*1024
 def main():
-    resource.setrlimit(resource.RLIMIT_AS,(2*1024*1024*1024,2*1024*1024*1024))
-    resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+    apply_worker_limits(2*1024*1024*1024)
     lib=ctypes.CDLL(sys.argv[1])
     lib.ggbu_create.argtypes=[];lib.ggbu_create.restype=ctypes.c_void_p
     lib.ggbu_destroy.argtypes=[ctypes.c_void_p];lib.ggbu_destroy.restype=None

@@ -820,6 +820,7 @@ class WorkbenchResidentInformationState:
             _relative_target(
                 project_relative_root
             )
+            if project_relative_root else ""
         )
 
         limited_relative = (
@@ -900,8 +901,7 @@ class WorkbenchResidentInformationState:
                 world=HOST_SOURCE,
                 stable_node_id=(
                     "file:"
-                    + project_prefix
-                    + "/"
+                    + (project_prefix + "/" if project_prefix else "")
                     + limited_relative
                 ),
                 target_relative_path=(

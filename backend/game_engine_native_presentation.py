@@ -1,5 +1,6 @@
 """Checked presentation ABI. No downloads or compilation during game startup."""
 from __future__ import annotations
+from backend.platform_support import native_directory, native_library_name
 import ctypes as C
 import hashlib,json,os,struct,threading,weakref
 from pathlib import Path
@@ -24,7 +25,7 @@ def library():
         if not _attempted:
             _attempted=True
             try:
-                root=PROJECT/'backend/native/linux-x86_64';path=root/'libgg_presentation.so'
+                root=native_directory(PROJECT);path=root/native_library_name('gg_presentation')
                 m=json.loads((root/'presentation-build.json').read_text())
                 if m.get('abi')!=1 or m.get('source_sha256')!=source_digest():raise ValueError('presentation source/build mismatch')
                 if m.get('binary_sha256')!=hashlib.sha256(path.read_bytes()).hexdigest():raise ValueError('presentation binary/build mismatch')

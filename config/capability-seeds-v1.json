@@ -258,7 +258,7 @@
       "kind": "ANALYZER",
       "source_path": "projects/gg-ai-desktop/backend/live_aid/forensic_resolver.py",
       "manifest_key": "backend/live_aid/forensic_resolver.py",
-      "content_sha256": "7496e0950b4b0287f97c7e62934d1ad57e4f07d6fa12c4f7c3a2e2fe872471c6",
+      "content_sha256": "fbf846aae97cc4cbbe98f54e27f8cf97be3a78b18c856d437278953593013788",
       "entrypoint_kind": "python_symbol",
       "entrypoint": "ForensicResolver.resolve",
       "contract": {
@@ -326,7 +326,7 @@
       "kind": "VERIFIER",
       "source_path": "projects/gg-ai-desktop/backend/live_aid/qml_preflight_runner.py",
       "manifest_key": "backend/live_aid/qml_preflight_runner.py",
-      "content_sha256": "09180baeda2d5ff1f364ba1004b6c6ae6782af5c3679cf05bd53134131699cf1",
+      "content_sha256": "64edf0686ed540e0b0bb22a6618ba5b409d3240e261f1c0dcad51f236c1a3728",
       "entrypoint_kind": "python_symbol",
       "entrypoint": "run_request",
       "contract": {
@@ -369,7 +369,7 @@
       "kind": "MODEL",
       "source_path": "projects/gg-ai-desktop/backend/autonomy_model_runner.py",
       "manifest_key": "backend/autonomy_model_runner.py",
-      "content_sha256": "de06d62ccb80c5be4599b9c6239b2b3bd361753eea81e357fa13ac0d85f720f2",
+      "content_sha256": "1c21911e0879696bafadc741a7bf146a68d225b6734fd8502697ac03b89337c3",
       "entrypoint_kind": "python_module",
       "entrypoint": "__module__",
       "contract": {
@@ -439,7 +439,7 @@
       "kind": "MODEL",
       "source_path": "projects/gg-ai-desktop/backend/local_ai_chat_runner.py",
       "manifest_key": "backend/local_ai_chat_runner.py",
-      "content_sha256": "e328ffd3d27638f4c2afa83d82f41f53af2448571abe7e575689f1e215968afb",
+      "content_sha256": "4ee410afdee2f7ac2ecfea148abff548f8fba2a096fd18f28baf375e70240549",
       "entrypoint_kind": "python_module",
       "entrypoint": "__module__",
       "contract": {
@@ -474,7 +474,7 @@
       "kind": "REPAIR",
       "source_path": "projects/gg-ai-desktop/backend/live_aid/repair_model_runner.py",
       "manifest_key": "backend/live_aid/repair_model_runner.py",
-      "content_sha256": "7b8bc9385fa504e5047398a21c72252c09c79f9477075f0fc37014ee2d7fa662",
+      "content_sha256": "d0c56756fece6c4895623f4eb4323113b62f823afaab99a101eed8cea1e12c32",
       "entrypoint_kind": "python_symbol",
       "entrypoint": "execute",
       "contract": {
@@ -517,7 +517,7 @@
       "kind": "ACTION",
       "source_path": "projects/gg-ai-desktop/backend/safe_tool_runner.py",
       "manifest_key": "backend/safe_tool_runner.py",
-      "content_sha256": "f6e01147ee51db19481ae907b4fc9b4bcbd145af979ef08df4c553bbe125401f",
+      "content_sha256": "86441b7454a7d4c89921fbde976c01906b27f8c26bda5cddb680dd1c7483a284",
       "entrypoint_kind": "python_module",
       "entrypoint": "__module__",
       "contract": {
@@ -555,7 +555,7 @@
       "kind": "ACTION",
       "source_path": "projects/gg-ai-desktop/backend/write_runner.py",
       "manifest_key": "backend/write_runner.py",
-      "content_sha256": "54be63540f3868f214c717d6e65da6a97ca5abbd3b545ec0f06b30b8e301a8be",
+      "content_sha256": "edb39687a6940dd7e663430694273560802b8dab8a4b7c4932f47a4674e9e796",
       "entrypoint_kind": "python_module",
       "entrypoint": "__module__",
       "contract": {
@@ -588,7 +588,7 @@
       "kind": "STATE_SERVICE",
       "source_path": "projects/gg-ai-desktop/backend/control_plane_contract.py",
       "manifest_key": "backend/control_plane_contract.py",
-      "content_sha256": "1c38c925606799322c69b9cd87d032d1dd595ecca5cd5ee8be5c7071ea97205f",
+      "content_sha256": "2e3e54571e13d05afe8748684adc8e5696ae91749c2d24f5339dc15b84eb7656",
       "entrypoint_kind": "python_symbol",
       "entrypoint": "TaskLedger",
       "contract": {
@@ -621,7 +621,7 @@
       "kind": "CONTROL",
       "source_path": "projects/gg-ai-desktop/backend/autonomy_controller.py",
       "manifest_key": "backend/autonomy_controller.py",
-      "content_sha256": "f93a1d5c0be5a8edca2d232628568aa0dd512d49cec5816fe8c60dffee58fd17",
+      "content_sha256": "9fc1083a81d0d3909265b4bee14648df9a86c28de981b3dd06d2c9731a8250cb",
       "entrypoint_kind": "python_symbol",
       "entrypoint": "execute",
       "contract": {
@@ -662,7 +662,7 @@
       "kind": "COMPOSITE",
       "source_path": "projects/gg-ai-desktop/backend/live_aid/post_draft_qml_executor.py",
       "manifest_key": "backend/live_aid/post_draft_qml_executor.py",
-      "content_sha256": "a80f38db09bd58b9f4e8aeab996c4ddfe6d6bdf3e0d846596edb31129c368185",
+      "content_sha256": "dfdb9d9a762b6f5be6072d0d1f39dd0a5f29f490d2f9fd907d239523dae96152",
       "entrypoint_kind": "python_symbol",
       "entrypoint": "PostDraftQmlExecutor",
       "contract": {
@@ -707,7 +707,7 @@
       "kind": "STATE_SERVICE",
       "source_path": "projects/gg-ai-desktop/backend/capability_registry.py",
       "manifest_key": "backend/capability_registry.py",
-      "content_sha256": "13cd38a7894cdba99d1da2ece72d80dc086b6e26c77da31911cc640cc1172340",
+      "content_sha256": "ecdd91d0d01589cd0e0efe9e3265d3297e14f7b78be32a8d02aabccadbb8fb52",
       "entrypoint_kind": "python_symbol",
       "entrypoint": "CapabilityRegistry.load",
       "contract": {
@@ -1162,7 +1162,7 @@
       "kind": "STATE_SERVICE",
       "source_path": "projects/gg-ai-desktop/backend/resident_information_state.py",
       "manifest_key": "backend/resident_information_state.py",
-      "content_sha256": "0bce490f600fb9750739406fbd553b656291fcbe23b255e09d9f5459bfc10e52",
+      "content_sha256": "bac59c8d474d6a64f7966b67c8e236548c8be257a352903d7bff173f67e8a3b4",
       "entrypoint_kind": "python_symbol",
       "entrypoint": "WorkbenchResidentInformationState",
       "contract": {
@@ -1201,7 +1201,7 @@
       "kind": "STATE_SERVICE",
       "source_path": "projects/gg-ai-desktop/backend/grok_knowledge_tree.py",
       "manifest_key": "backend/grok_knowledge_tree.py",
-      "content_sha256": "253b730b65de13c670d9856e6dc5baf530575c06901336cc8d6bb90b99f244c6",
+      "content_sha256": "7da7857da9780c447424a0c32d0dbd6d8b9bfbaf53eb59408359786a0ea7ccf2",
       "entrypoint_kind": "python_symbol",
       "entrypoint": "lookup",
       "contract": {
@@ -1251,7 +1251,7 @@
       "kind": "STATE_SERVICE",
       "source_path": "projects/gg-ai-desktop/backend/long_memory.py",
       "manifest_key": "backend/long_memory.py",
-      "content_sha256": "28630cc1e3b09cbe0d7f5a306690102d67e1bd0fc7d6f1293d100b57206dc414",
+      "content_sha256": "3dc2e1d4bb8499ea94dc4be312d419543b88277e68c6a03f9b26e29380e03977",
       "entrypoint_kind": "python_symbol",
       "entrypoint": "recall",
       "contract": {

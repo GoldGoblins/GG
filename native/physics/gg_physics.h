@@ -4,7 +4,11 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#if defined(__GNUC__)
+#if defined(_WIN32) && defined(GG_NATIVE_BUILD)
+#define GGP_API __declspec(dllexport)
+#elif defined(_WIN32)
+#define GGP_API __declspec(dllimport)
+#elif defined(__GNUC__)
 #define GGP_API __attribute__((visibility("default")))
 #else
 #define GGP_API

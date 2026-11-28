@@ -95,5 +95,8 @@ def main():
                or outcome.get("acceptance") in ("UNKNOWN", "REJECTED"))
 
 
+from backend.platform_support import configure_stdio
+configure_stdio()
+
 if __name__ == "__main__":
     raise SystemExit(main())
