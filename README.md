@@ -23,6 +23,18 @@ Install and sign in to Codex for GPT TUI or Grok Build for GROK TUI. External
 provider plugins are cataloged in `config/dependencies.json` and installed
 through their respective provider clients.
 
+## Patch notes · 2026-11-28 · DAGoblin payment queue and work windows
+
+- A validator can recheck an unavailable epoch predecessor at the same
+  certified height. Work still depends on verified certificate context.
+- New multi-payment batches use the verified work window when selecting
+  their size for local and pool production. This reduces work started too
+  close to an epoch change.
+- Desktop can review one exact queued signed payment in the existing
+  payment dialog. Sending requires confirmation and keeps the wallet
+  signature. If the submission response is missing, the payment stays
+  unresolved for receipt lookup.
+
 ## Patch notes ? 2026-11-28 ? Datavalv, wallet and DAGoblin TESTNET
 
 **Desktop and Datavalv.** The workspace adds a file tree over the existing
