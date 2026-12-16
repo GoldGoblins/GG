@@ -4,6 +4,14 @@
 
 Public repo: [github.com/GoldGoblins/GG](https://github.com/GoldGoblins/GG)
 
+## Explore the islands in Logiklabb
+
+In Desktop 160, you can walk down the pier, follow dolphins across the lagoon
+and watch drifting clouds reflected in the water.
+[Set up the scene and see what changed since Desktop 143](docs/PATCH-NOTES-2026-12-16.md).
+
+![Logiklabb running @strand with a dolphin beside a sailboat, a beach campfire and the live model readout](docs/gg-logiklabb-strand-160.png)
+
 ## Installation and application files
 
 The complete application lives in this directory. It includes `AGENTS.md`,
@@ -22,6 +30,21 @@ PYTHON="$PWD/.venv/bin/python" ./run-gg-ai-desktop.sh
 Install and sign in to Codex for GPT TUI or Grok Build for GROK TUI. External
 provider plugins are cataloged in `config/dependencies.json` and installed
 through their respective provider clients.
+
+## Patch notes · 2026-12-16 · Desktop 160
+
+- **Island scenes.** Enter `@strand` to explore five inner islands, two
+  lighthouse reefs and ten outer islands. Try `@skymning` by the campfire.
+  The sky and its reflection share a 3D cloud field. Moving wildlife and
+  floating objects leave wakes.
+- **Views and controls.** The 3D model fills the workbench. The preview
+  follows the enlarged scene, including the camera and lighting. Both use
+  the same 1280 × 720 renderer. Frame rate varies with hardware and load.
+- **Local learning.** Choose Aquarius, Qwen4 and ChatGPT examples under
+  **Lär modellen**. GG tests changes to coastal paths and saves accepted
+  adjustments with the model. The current shoreline stays fixed as you walk.
+
+[Read the setup instructions, controls and test results for patches 144–160](docs/PATCH-NOTES-2026-12-16.md).
 
 ## Patch notes · 2026-12-13 · Desktop 143, Logic Lab and offline learning
 
