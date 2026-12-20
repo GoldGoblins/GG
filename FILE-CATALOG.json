@@ -7,7 +7,7 @@
     "application-code": 700,
     "configuration": 14,
     "contracts": 6,
-    "documentation": 80,
+    "documentation": 81,
     "entrypoints-and-guidance": 36,
     "gg-skills": 9,
     "gpt-knowledge": 285,
@@ -91,16 +91,16 @@
       "path": "README.md",
       "category": "entrypoints-and-guidance",
       "kind": "file",
-      "bytes": 96086,
-      "sha256": "ebdec6fac6811f83e89f104e8bad6744f9fd026dc0047953c48780f62c6a26d1",
+      "bytes": 96330,
+      "sha256": "2780744745de6a417064d4a27b161ad6ea7598f99f7131847f647b5f57c47e72",
       "mode": "0o644"
     },
     {
       "path": "SOURCE-MANIFEST.json",
       "category": "entrypoints-and-guidance",
       "kind": "file",
-      "bytes": 891910,
-      "sha256": "2b7290af00a57b576ccfd916deccf55d58f8cfd4be00272af795e7862800656a",
+      "bytes": 892061,
+      "sha256": "dfd3bbd34b6b164e46d24a2191c3ef0b78bbd52e39aa2d4ad03a1c597e4755f8",
       "mode": "0o644"
     },
     {
@@ -6413,6 +6413,14 @@
       "kind": "file",
       "bytes": 196400,
       "sha256": "3cdcabfc0133dadc013266ca94159e50de31a2853dc76d353c116704545fd63b",
+      "mode": "0o644"
+    },
+    {
+      "path": "docs/LOGIKLABB-194-kurvan.png",
+      "category": "documentation",
+      "kind": "file",
+      "bytes": 236484,
+      "sha256": "be20e6aabc9efa8b8a54e4cbc84182480d18010b066335e97c6d434aaa31fbd6",
       "mode": "0o644"
     },
     {
@@ -18491,8 +18499,8 @@
       "path": "packaging/source-base.json",
       "category": "installation-and-packaging",
       "kind": "file",
-      "bytes": 125012,
-      "sha256": "4dcc7deef5480cda7b114e3bf99bcce47d317ed2aa424e417915c4b169be855e",
+      "bytes": 125049,
+      "sha256": "552d35ad87e2362f07c5c23200688795af6afa1c1b2cdaeea673519ce3bd1336",
       "mode": "0o644"
     },
     {
