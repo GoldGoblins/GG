@@ -7,7 +7,7 @@
     "application-code": 700,
     "configuration": 14,
     "contracts": 6,
-    "documentation": 81,
+    "documentation": 82,
     "entrypoints-and-guidance": 36,
     "gg-skills": 9,
     "gpt-knowledge": 285,
@@ -67,8 +67,8 @@
       "path": "GAME.md",
       "category": "entrypoints-and-guidance",
       "kind": "file",
-      "bytes": 143854,
-      "sha256": "72aeaa32a5a9595543c1502c3b7f0afc8c4f41a7587a0205ba7381afd4ed5e68",
+      "bytes": 144710,
+      "sha256": "6a11d30966224c54f8ac1e0a5a217b144b23f8f2defe0db8778ce3caf5cce563",
       "mode": "0o644"
     },
     {
@@ -91,16 +91,16 @@
       "path": "README.md",
       "category": "entrypoints-and-guidance",
       "kind": "file",
-      "bytes": 96330,
-      "sha256": "2780744745de6a417064d4a27b161ad6ea7598f99f7131847f647b5f57c47e72",
+      "bytes": 97180,
+      "sha256": "5a8d94c617911a67601a59cd390ccc4d1c8e2f84e422812eb9490d2980c7ee20",
       "mode": "0o644"
     },
     {
       "path": "SOURCE-MANIFEST.json",
       "category": "entrypoints-and-guidance",
       "kind": "file",
-      "bytes": 892061,
-      "sha256": "dfd3bbd34b6b164e46d24a2191c3ef0b78bbd52e39aa2d4ad03a1c597e4755f8",
+      "bytes": 892212,
+      "sha256": "73eb914df2d6b38b1f5a428e95639f0db3622bd024c3d9a0c20794eaba2ed4a6",
       "mode": "0o644"
     },
     {
@@ -179,8 +179,8 @@
       "path": "backend/app_patch.py",
       "category": "application-code",
       "kind": "file",
-      "bytes": 1190,
-      "sha256": "f5314448a2320fce6cddbfebc151bce0c7c5ab92a2cfe1cfe0a1248a295aebbd",
+      "bytes": 1260,
+      "sha256": "86c5d8eaf6ccbb3a1f10ade772feeafdb500ff5e9b46a524da6a9325f38d601e",
       "mode": "0o644"
     },
     {
@@ -6421,6 +6421,14 @@
       "kind": "file",
       "bytes": 236484,
       "sha256": "be20e6aabc9efa8b8a54e4cbc84182480d18010b066335e97c6d434aaa31fbd6",
+      "mode": "0o644"
+    },
+    {
+      "path": "docs/LOGIKLABB-195-kurvan.png",
+      "category": "documentation",
+      "kind": "file",
+      "bytes": 1469101,
+      "sha256": "f46bcae9ab941920c3957271ff90445a8fd67fcf2d8982da3d36498e8849e458",
       "mode": "0o644"
     },
     {
@@ -18499,8 +18507,8 @@
       "path": "packaging/source-base.json",
       "category": "installation-and-packaging",
       "kind": "file",
-      "bytes": 125049,
-      "sha256": "552d35ad87e2362f07c5c23200688795af6afa1c1b2cdaeea673519ce3bd1336",
+      "bytes": 125086,
+      "sha256": "760247565c43df8841fbf447ff26e3f97c169d6464c93160418e794110a37281",
       "mode": "0o644"
     },
     {
@@ -21091,8 +21099,8 @@
       "path": "qml/components/engine/RelationCloudFlightDeck.qml",
       "category": "interface",
       "kind": "file",
-      "bytes": 46415,
-      "sha256": "f5aed5c0d49ac015f9f9ecd86e3cc9204fbf2e4aa54f1c7b5ed714b098fd4e76",
+      "bytes": 47541,
+      "sha256": "8130c47f2effad2b32aa4fa9163c0b96c156fc43be143963f64fc036891a3505",
       "mode": "0o644"
     },
     {
@@ -22699,8 +22707,8 @@
       "path": "qml/components/engine/RelationCloudWorldScale.js",
       "category": "interface",
       "kind": "file",
-      "bytes": 22631,
-      "sha256": "1e3fa130fb862721d7979389a83846bd77384363e6cebda7dbdbfaf37537cb17",
+      "bytes": 25013,
+      "sha256": "cdc946be01b503fe15581978b5aef1ff87fd781395dee81a87991207487a34a4",
       "mode": "0o644"
     },
     {
@@ -30787,8 +30795,8 @@
       "path": "tests/test_game_engine_world_scale.py",
       "category": "tests",
       "kind": "file",
-      "bytes": 13940,
-      "sha256": "103d730625cc330ab4ed204625221627cc8f1edb33c7ee5d6ef7cbd9cdf2fd6d",
+      "bytes": 16183,
+      "sha256": "3eb07df1e4e0ef86ffe8167856dcd6b7a9551c46b03a29036e48ae0318836048",
       "mode": "0o644"
     },
     {
