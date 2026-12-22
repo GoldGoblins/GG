@@ -67,8 +67,8 @@
       "path": "GAME.md",
       "category": "entrypoints-and-guidance",
       "kind": "file",
-      "bytes": 187999,
-      "sha256": "471f4620ca3ce244611703146d52159f01829766d0fc174902727e5407abe27e",
+      "bytes": 189004,
+      "sha256": "ac24db0a569167c77ebb450c9191ae46cb89c7e21431af2baef21ac2654e80a0",
       "mode": "0o644"
     },
     {
@@ -91,8 +91,8 @@
       "path": "README.md",
       "category": "entrypoints-and-guidance",
       "kind": "file",
-      "bytes": 110712,
-      "sha256": "0a6b113503788d3e005a7052755667a648a18259c1cab2dd8017c4473ac68f62",
+      "bytes": 111306,
+      "sha256": "b9bc361d3fe3018472069fedc401d333bf7f9b8c5ab86a90ffdb582fe5df7d1a",
       "mode": "0o644"
     },
     {
@@ -100,7 +100,7 @@
       "category": "entrypoints-and-guidance",
       "kind": "file",
       "bytes": 902816,
-      "sha256": "06992a6764398f7e98a27eddf2d2e115211e4d62fb7605aa58b90d80e3ac2f5a",
+      "sha256": "7720bcba1eaa4f3a522522a2d490d2257a32da985d12f70aedfeec8006b2deeb",
       "mode": "0o644"
     },
     {
@@ -179,8 +179,8 @@
       "path": "backend/app_patch.py",
       "category": "application-code",
       "kind": "file",
-      "bytes": 1195,
-      "sha256": "4b3dd96437c5ffd6af6e197b1c72e8aec8ac8e8710c37e531251a910c4808a97",
+      "bytes": 1204,
+      "sha256": "708403816c6535b2e4e73b192842e24395ce9f60cf1256777aa159893dc0f666",
       "mode": "0o644"
     },
     {
@@ -20299,24 +20299,24 @@
       "path": "qml/components/engine/RelationCloud.css",
       "category": "interface",
       "kind": "file",
-      "bytes": 34345,
-      "sha256": "11a47b9b539d57578c83c8a363734ea4d1b6f76e8019f9265d32f6dd9e46c388",
+      "bytes": 34603,
+      "sha256": "e642d379110e96ed2d43c46c67582a027dfe8fb31c0919b955c6a430df864ae4",
       "mode": "0o644"
     },
     {
       "path": "qml/components/engine/RelationCloud.html",
       "category": "interface",
       "kind": "file",
-      "bytes": 87933,
-      "sha256": "bd09880708bf119cf14cbfc31378067ac40a640de3d43941ea6419cf1149d072",
+      "bytes": 88420,
+      "sha256": "0befce5a51a3dcda65940b65a928f841e81329c4c28f644cb046fc9e5888a71d",
       "mode": "0o644"
     },
     {
       "path": "qml/components/engine/RelationCloud.js",
       "category": "interface",
       "kind": "file",
-      "bytes": 154320,
-      "sha256": "7c056322da34d743aaed8f86db16de40767cf00dd11fb0e24573b9a4c85e1d44",
+      "bytes": 156164,
+      "sha256": "ec1f5bad95c8d3384a710ec3b648ce0c9cde39d7456205b2fc85dddeb1069258",
       "mode": "0o644"
     },
     {
@@ -20371,8 +20371,8 @@
       "path": "qml/components/engine/RelationCloudAquarius.js",
       "category": "interface",
       "kind": "file",
-      "bytes": 16383,
-      "sha256": "e07c3b453090db1811610e70076e8c1e4680cef7d72271185cca375c5df598d0",
+      "bytes": 16573,
+      "sha256": "8d769376de6c9760ebea8701dd7ccb32873b753cf154b9dbd4be4fc3315a6cc5",
       "mode": "0o644"
     },
     {
@@ -20515,8 +20515,8 @@
       "path": "qml/components/engine/RelationCloudBrain.js",
       "category": "interface",
       "kind": "file",
-      "bytes": 27502,
-      "sha256": "97281b73370093e3366fa693428a1d35d553686e13b1562619574935f5db9835",
+      "bytes": 30701,
+      "sha256": "2c8f86d7eb045bf2e727d62865c21828408142a81993ff8e7a46ce292a972fba",
       "mode": "0o644"
     },
     {
@@ -20771,8 +20771,8 @@
       "path": "qml/components/engine/RelationCloudCoast.js",
       "category": "interface",
       "kind": "file",
-      "bytes": 6361,
-      "sha256": "1af3ab64c00fa8f8d0e98a107764afefac95f8ec2164994cd09d16c6d51f22ed",
+      "bytes": 6343,
+      "sha256": "8ac6241c4589c390cd965041deb0f6abee1c08090cc00e4fcbab04daf0b5772e",
       "mode": "0o644"
     },
     {
@@ -20843,8 +20843,8 @@
       "path": "qml/components/engine/RelationCloudContext.js",
       "category": "interface",
       "kind": "file",
-      "bytes": 9644,
-      "sha256": "a9dc5561eb0a95e9b4a4724b569a95c2fb52e091ee80f822aa30210e13f31044",
+      "bytes": 9717,
+      "sha256": "2cce7363cbceeefdd04411972b3484a060ec861d4dc740653c2d7ed0ddcbe774",
       "mode": "0o644"
     },
     {
@@ -20859,8 +20859,8 @@
       "path": "qml/components/engine/RelationCloudContextWorker.js",
       "category": "interface",
       "kind": "file",
-      "bytes": 8332,
-      "sha256": "d9c7c1d562812d62d1e7414990f1ad29efb33864d2e63d5421b3181c4f4b3495",
+      "bytes": 8436,
+      "sha256": "6e488b17de7a0493dc3031f41907f236e9529b270ed949406f926088e6c812fd",
       "mode": "0o644"
     },
     {
@@ -21995,8 +21995,8 @@
       "path": "qml/components/engine/RelationCloudOmniLight.js",
       "category": "interface",
       "kind": "file",
-      "bytes": 9418,
-      "sha256": "1731b28ecb0dc1b0083fb759eba2fdbf617a25b37515947e02bd4997a7f3955f",
+      "bytes": 14952,
+      "sha256": "b7a0c664e2e0c465b79835291d30d3174174e97350c7e5008d6efd2584276ca7",
       "mode": "0o644"
     },
     {
@@ -22115,8 +22115,8 @@
       "path": "qml/components/engine/RelationCloudProgramData.js",
       "category": "interface",
       "kind": "file",
-      "bytes": 30489,
-      "sha256": "d2fa12915a627f3c10ab0c6e6dcd8c31aa3e333aeb7785f66f980be8d4bfc58f",
+      "bytes": 30507,
+      "sha256": "1640b21dffa950d5c9939540aff5f56156a47b87ad6ed3a6cc0d7e9b54e4fcb0",
       "mode": "0o644"
     },
     {
@@ -29739,8 +29739,8 @@
       "path": "tests/test_game_engine_cloud_causal_language.py",
       "category": "tests",
       "kind": "file",
-      "bytes": 439769,
-      "sha256": "6a92017a14f51a12d461afccbad8239c4e3a043f9b9043627ecec3d039a24ea1",
+      "bytes": 442398,
+      "sha256": "6fbe2738d741f4ed8ab83e0b72cb5d1c5c49596441a6290fc8a59c6f70bb4fa6",
       "mode": "0o644"
     },
     {
@@ -30251,8 +30251,8 @@
       "path": "tests/test_game_engine_cloud_register_view.py",
       "category": "tests",
       "kind": "file",
-      "bytes": 12331,
-      "sha256": "8c1af4f321238e2a5364b7c14569cae38a119bc7d1e90042468455e82fa8c7de",
+      "bytes": 12447,
+      "sha256": "a1ec6a50f7a558b1ca0aad77f67bce1c1ae7598c08d2ac88cace8b290bc94241",
       "mode": "0o644"
     },
     {
@@ -30379,8 +30379,8 @@
       "path": "tests/test_game_engine_cloud_ui.py",
       "category": "tests",
       "kind": "file",
-      "bytes": 670295,
-      "sha256": "984f871fbfb5943c6175d3ac4f310e4b408511541779c324d87421381214d984",
+      "bytes": 672208,
+      "sha256": "3480d5e5f2d76e7027f24c1840f7da93c3c51d33bdf6186d478e37636ff9b02c",
       "mode": "0o644"
     },
     {
@@ -35969,8 +35969,8 @@
       "path": "tools/world/portable_logiklabb_view.py",
       "category": "tools",
       "kind": "file",
-      "bytes": 17904,
-      "sha256": "de75a96ab6842c93cd25cd2fdd43e4c69c82ab98a44b31a022afc48dd9e3c18c",
+      "bytes": 21410,
+      "sha256": "a3fe9ddb06887c1de7cf987f55946d95e0c5ea15c4065920bef3bd44e9104e2d",
       "mode": "0o644"
     },
     {
